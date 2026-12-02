@@ -142,7 +142,9 @@ class ProjectPage(QWidget):
 
     # ------------------------------------------------------------ 变更处理
     def _after_change(self):
+        from ..core.engine import apply_fr_mode
         hide_popups(self)  # 参数变更即刻收起下拉/帮助弹窗
+        apply_fr_mode(self.project.params)  # 径向力需求开关与 Fr 取值保持一致
         self.engine.normalize_shared_overrides()  # 共享字段统一数据源
         self.engine.rebuild()
         self.refresh()
