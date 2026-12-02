@@ -62,6 +62,12 @@ QListWidget[nav="true"]::item {
 QListWidget[nav="true"]::item:hover { background: #eef2ff; }
 QListWidget[nav="true"]::item:selected { background: #dbeafe; color: #1d4ed8; font-weight: bold; }
 
+/* 参数符号：与公式同一字体（Cambria Math 斜体）。用 property selector
+   覆盖全局 * 的字体设置，确保希腊字母像公式一样渲染；字号略小于公式。 */
+QLabel[symbol="true"] {
+    font-family: "Cambria Math", "Times New Roman", serif;
+    font-style: italic; font-size: 11.5pt; color: #1d4ed8;
+}
 QLabel[muted="true"] { color: #6b7280; font-size: 9pt; }
 QLabel[h1="true"] { font-size: 18pt; font-weight: bold; color: #111827; }
 QLabel[h2="true"] { font-size: 12pt; font-weight: bold; color: #111827; }
