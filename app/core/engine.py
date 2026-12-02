@@ -90,6 +90,20 @@ PARAM_UNIT_GROUP = {
 }
 
 
+def apply_fr_mode(params: dict):
+    """按径向力需求开关归一化 Fr。
+
+    无径向需求时把 Fr 归零参与计算，原值暂存以便切回时恢复；
+    这样隐藏参数与计算取值始终一致，且不丢失用户输入。
+    """
+    if params.get("Fr_mode", "yes") == "none":
+        if "_Fr_saved" not in params:
+            params["_Fr_saved"] = params.get("Fr", 0.0)
+        params["Fr"] = 0.0
+    elif "_Fr_saved" in params:
+        params["Fr"] = params.pop("_Fr_saved")
+
+
 def unit_group_for(key: str) -> str | None:
     return PARAM_UNIT_GROUP.get(key)
 
@@ -132,13 +146,16 @@ def shared_param_key(ref: str) -> str | None:
 # 参数符号映射：界面在参数名称后显示对应符号，与公式符号保持一致
 PARAM_SYMBOLS = {
     "F_design": "F设计", "S": "S", "v": "v", "N_target": "N目标",
+    "v_mode": "—", "v_calc": "v",
     "a_rated": "a额定", "a_max": "a最大", "life_actual": "N标准",
     "U": "U", "Pmotor": "P", "n_rated": "n额定", "n_max": "n最大",
+    "P_mode": "—", "P_formula": "—", "I_rated": "I额定",
+    "PF": "cosφ", "Pmotor_calc": "P",
     "M_rated": "M额定", "M_max": "M最大",
     "brg_category": "—", "brg_model": "—", "brg_count": "i固定",
     "brg_free_category": "—", "brg_free_model": "—", "brg_free_count": "i游动",
     "journal": "d轴颈", "K": "K", "S0": "S₀", "S0_max": "S₀max",
-    "Fr": "Fr", "Fa_free": "Fa游动",
+    "Fr": "Fr", "Fa_free": "Fa游动", "Fr_mode": "—",
     "round_mode": "—", "g": "g", "J_mode": "—",
     "J_rot_manual": "J输入", "J_formula_type": "—",
     "rho": "ρ", "L_screw": "L", "d_inner": "d内",
@@ -151,13 +168,12 @@ PARAM_SYMBOLS = {
     # 轴承国标/非标模式
     "brg_mode": "—", "brg_free_mode": "—",
     "brg_custom_model": "—", "brg_free_custom_model": "—",
-    "brg_Cr": "Cr", "brg_C0r": "C₀r", "brg_d": "d", "brg_D": "D", "brg_B": "B",
+    "brg_Cr": "Cr", "brg_C0r": "C₀r",
     "brg_X0": "X₀", "brg_Y0": "Y₀", "brg_e": "e", "brg_X": "X", "brg_Y": "Y",
-    "brg_angle": "β", "brg_life_exp": "ε", "brg_row_exp": "p",
+    "brg_life_exp": "ε", "brg_row_exp": "p",
     "brg_free_Cr": "Cr游", "brg_free_C0r": "C₀r游",
-    "brg_free_d": "d游", "brg_free_D": "D游", "brg_free_B": "B游",
     "brg_free_X0": "X₀游", "brg_free_Y0": "Y₀游", "brg_free_e": "e游",
-    "brg_free_X": "X游", "brg_free_Y": "Y游", "brg_free_angle": "β游",
+    "brg_free_X": "X游", "brg_free_Y": "Y游",
     "brg_free_life_exp": "ε游", "brg_free_row_exp": "p游",
 }
 
@@ -180,6 +196,8 @@ class ParamDef:
     mode_value: str | None = None
     # 条件可见：{参数key: 允许值集合}，全部满足才显示（如 J_formula_type=hollow 才显示 d_inner）
     visible_when: dict | None = None
+    # 值为 0 或未填时自动隐藏（可选参数，如 Fa_free）
+    hide_when_zero: str = ""
 
     def __post_init__(self):
         if not self.symbol:
@@ -192,6 +210,13 @@ class ParamDef:
                 return False
         for key, allowed in (self.visible_when or {}).items():
             if params.get(key) not in allowed:
+                return False
+        if self.hide_when_zero:
+            value = params.get(self.hide_when_zero, 0)
+            try:
+                if float(value or 0) == 0:
+                    return False
+            except (TypeError, ValueError):
                 return False
         return True
 
@@ -227,6 +252,8 @@ class InputDef:
     visible_when: dict | None = None
     symbol: str = ""
     shared: bool = False  # 是否引用全局共享选型参数（一处修改处处同步）
+    # 源参数为 0 或未填时隐藏该输入行（如游动端轴向载荷）
+    hide_when_zero: str = ""
 
     def __post_init__(self):
         if not self.symbol:
@@ -240,6 +267,13 @@ class InputDef:
                 return False
         for key, allowed in (self.visible_when or {}).items():
             if params.get(key) not in allowed:
+                return False
+        if self.hide_when_zero:
+            value = params.get(self.hide_when_zero, 0)
+            try:
+                if float(value or 0) == 0:
+                    return False
+            except (TypeError, ValueError):
                 return False
         return True
 
@@ -260,6 +294,8 @@ class StepDef:
     formula_fn: Callable | None = None
     # 动态标题
     title_fn: Callable | None = None
+    # 源参数为 0 或未填时隐藏该计算步骤卡片（输入框始终保留）
+    hide_when_zero: str = ""
 
 
 @dataclass
@@ -311,6 +347,7 @@ def derived_values(params: dict) -> dict:
 class Engine:
     def __init__(self, project):
         self.project = project
+        apply_fr_mode(project.params)
         self.results: dict[str, StepResult] = {}
         self.computed: dict = {}
         self.flow: FlowDef | None = None
