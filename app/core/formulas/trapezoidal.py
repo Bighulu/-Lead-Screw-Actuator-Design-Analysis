@@ -140,11 +140,8 @@ def build(params: dict) -> FlowDef:
                 if k in ("brg_cycles", "brgF_cycles") and r.value is not None]
         return min(vals) if vals else None
 
-    computed = {
-        "a_rated": lambda res, p: res["a_rated"].value if "a_rated" in res else None,
-        "a_max": lambda res, p: res["a_max"].value if "a_max" in res else None,
-        "life_actual": _life_min,
-    }
+    computed = common.standard_computed()
+    computed["life_actual"] = _life_min
     return FlowDef(
         key="trapezoidal",
         name="梯形丝杠（滑动）电缸",
