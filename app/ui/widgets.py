@@ -238,17 +238,11 @@ class ParamRow(QWidget):
         self.label.setToolTip(pdef.meaning)
         name_wrap.addWidget(self.label)
         sym = pdef.symbol if pdef.symbol and pdef.symbol != "—" else ""
-        # 用富文本 <i> 斜体 + 公式字体渲染，与公式中的希腊字母样式一致
-        self.symbol_label = QLabel(f"<i>{sym}</i>" if sym else "")
-        self.symbol_label.setTextFormat(Qt.RichText)
+        # 与公式完全相同的字体机制：用 QSS property selector（symbol=true），
+        # 优先级高于全局 * 字体，确保 Cambria Math 斜体真正生效（内联字体被全局样式覆盖）
+        self.symbol_label = QLabel(sym)
+        self.symbol_label.setProperty("symbol", True)
         if sym:
-            font = QFont("Cambria Math")
-            font.setItalic(True)
-            font.setPointSizeF(12.0)
-            self.symbol_label.setFont(font)
-            self.symbol_label.setStyleSheet(
-                "QLabel { font-family:'Cambria Math','Times New Roman',serif; "
-                "font-style:italic; color:#1d4ed8; }")
             self.symbol_label.setToolTip("参数符号（与公式中一致）")
         name_wrap.addWidget(self.symbol_label)
         name_wrap.addStretch(1)
@@ -335,7 +329,9 @@ class ParamRow(QWidget):
             self.unit.hide()
         lay.addWidget(self.unit)
         lay.addWidget(help_button(self._help))
-        self.apply_visibility()
+        # 关键：构造阶段不调用 setVisible——此时本控件尚未加入父布局，
+        # setVisible(True) 会让 Qt 把它当成独立顶层窗口弹出（打开项目时疯狂弹窗的根因）。
+        # 显隐统一由 SelectionPage.refresh() 在控件挂到布局后调用 apply_visibility() 应用。
 
     def _help(self):
         HelpDialog(self.pdef.label, self.pdef.meaning, self.pdef.unit,
@@ -490,10 +486,23 @@ class InputRow(QWidget):
         lay.setContentsMargins(0, 2, 0, 2)
         lay.setSpacing(8)
 
+        # 名称 + 公式符号（Cambria Math 斜体，与公式一致）
+        name_wrap = QHBoxLayout()
+        name_wrap.setSpacing(4)
         lb = QLabel(inp.label)
-        lb.setFixedWidth(150)
         lb.setToolTip(inp.meaning)
-        lay.addWidget(lb)
+        name_wrap.addWidget(lb)
+        sym = inp.symbol if inp.symbol and inp.symbol != "—" else ""
+        if sym:
+            sym_lb = QLabel(sym)
+            sym_lb.setProperty("symbol", True)
+            sym_lb.setToolTip("输入项符号（与公式中一致）")
+            name_wrap.addWidget(sym_lb)
+        name_wrap.addStretch(1)
+        name_box = QWidget()
+        name_box.setLayout(name_wrap)
+        name_box.setFixedWidth(150)
+        lay.addWidget(name_box)
 
         self.spin = _num_spin()
         self.spin.valueChanged.connect(self._on_manual)

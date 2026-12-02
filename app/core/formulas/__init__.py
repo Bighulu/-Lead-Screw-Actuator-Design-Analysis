@@ -8,7 +8,7 @@ SCREW_TYPES = {
     "inverted_prs": {
         "name": "反向式行星滚柱丝杠电缸",
         "short": "反向式 PRS",
-        "desc": "IPRS 结构，小导程大推力，机械效率默认 80%。",
+        "desc": "IPRS 结构，小导程大推力。",
         "build": inverted_prs.build,
     },
     "standard_prs": {

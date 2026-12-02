@@ -67,9 +67,6 @@ class ProjectPage(QWidget):
         self.dec_combo.currentIndexChanged.connect(self._on_decimals)
         blay.addWidget(self.dec_combo)
         blay.addStretch(1)
-        self.save_label = QLabel("")
-        self.save_label.setProperty("muted", True)
-        blay.addWidget(self.save_label)
         imp_btn = QPushButton("导入项目")
         imp_btn.setToolTip("按项目模板 JSON 导入，自动创建新项目并带入全部数值")
         imp_btn.clicked.connect(self.import_project)
@@ -78,11 +75,6 @@ class ProjectPage(QWidget):
         expj_btn.setToolTip("导出当前项目模板 JSON（含全部参数与手动覆盖），可再导入恢复")
         expj_btn.clicked.connect(self.export_json)
         blay.addWidget(expj_btn)
-        export_btn = QPushButton("导出说明书")
-        export_btn.setProperty("primary", True)
-        export_btn.setToolTip("导出 Word（docx）计算说明书，排版与上传文档相近")
-        export_btn.clicked.connect(self.export_docx)
-        blay.addWidget(export_btn)
         root.addWidget(bar)
 
         # ---- 主体
@@ -225,9 +217,9 @@ class ProjectPage(QWidget):
     def _do_save(self):
         try:
             self.project.save()
-            self.save_label.setText("已保存 " + time.strftime("%H:%M:%S"))
+            self.setWindowTitle("已保存 " + time.strftime("%H:%M:%S"))
         except Exception as exc:
-            self.save_label.setText(f"保存失败：{exc}")
+            self.setWindowTitle(f"保存失败：{exc}")
 
     def export_docx(self):
         from ..export.docx_export import export_document
