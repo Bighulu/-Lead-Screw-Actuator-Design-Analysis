@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from ..formula import R, S, N, O, F, P, Sup
 from ..engine import ParamDef, InputDef, StepDef, SectionDef
@@ -23,7 +24,17 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
         ParamDef("F_design", "额定推力（设计推力）", "N", 1000.0,
                  "电缸需要输出的额定直线推力，是寿命与加速度计算的负载依据。"),
         ParamDef("S", "行程", "mm", 100.0, "电缸单程直线行程；寿命换算按往返 2S 计。"),
-        ParamDef("v", "运行速度", "mm/s", 100.0, "电缸额定直线运行速度。"),
+        ParamDef("v_mode", "运行速度来源", "", "manual",
+                 "手动填写：直接输入运行速度（兼容旧项目）；"
+                 "由导程和额定转速计算：v = Ps × n额定 / 60。",
+                 kind="choice", choices=[("手动填写", "manual"),
+                                         ("由导程和额定转速计算", "calc")]),
+        ParamDef("v", "运行速度", "mm/s", 100.0,
+                 "手动填写模式下使用：电缸额定直线运行速度。",
+                 mode_group="v_mode", mode_value="manual"),
+        ParamDef("v_calc", "运行速度（计算）", "mm/s", 0.0,
+                 "由丝杆导程与电机额定转速自动计算：v = Ps × n额定 / 60。",
+                 computed=True, mode_group="v_mode", mode_value="calc"),
         ParamDef("N_target", "目标寿命（往复一次计一次）", "次", 1e6,
                  "设计要求的往返循环次数：滑台往复一次计为一次。用于寿命校核判定。"),
         ParamDef("a_rated", "额定直线加速度", "m/s²", 0.0,
@@ -35,8 +46,32 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
                  computed=True),
     ]
     motor = [
-        ParamDef("U", "额定电压", "", "AC220V", "电机额定供电电压。", kind="text"),
-        ParamDef("Pmotor", "额定输出功率", "W", 400.0, "电机额定输出功率。"),
+        ParamDef("U", "额定电压", "", "AC220V",
+                 "电机额定供电电压（如 AC220V / AC380V），计算功率时自动提取其中的电压数值。", kind="text"),
+        ParamDef("P_mode", "额定功率来源", "", "manual",
+                 "手动填写：直接输入额定输出功率（兼容旧项目）；"
+                 "由额定电流计算：按所选公式自动计算额定功率。",
+                 kind="choice", choices=[("手动填写", "manual"), ("由额定电流计算", "calc")]),
+        ParamDef("Pmotor", "额定输出功率", "W", 400.0,
+                 "手动填写模式下使用：电机额定输出功率。",
+                 mode_group="P_mode", mode_value="manual"),
+        ParamDef("P_formula", "功率计算方式", "", "single",
+                 "由额定电流计算功率时选择：单相 P=U×I×cosφ；三相 P=√3×U×I×cosφ；视在功率 P=U×I。",
+                 kind="choice",
+                 choices=[("单相 P=U×I×cosφ", "single"),
+                          ("三相 P=√3×U×I×cosφ", "three"),
+                          ("视在功率 P=U×I", "apparent")],
+                 mode_group="P_mode", mode_value="calc"),
+        ParamDef("I_rated", "额定电流", "A", 2.0,
+                 "由额定电流计算模式使用：电机额定电流。",
+                 mode_group="P_mode", mode_value="calc"),
+        ParamDef("PF", "功率因数 cosφ", "", 0.85,
+                 "单相/三相功率计算使用；视在功率模式忽略此项。",
+                 mode_group="P_mode", mode_value="calc",
+                 visible_when={"P_formula": ("single", "three")}),
+        ParamDef("Pmotor_calc", "额定输出功率（计算）", "W", 0.0,
+                 "按额定电压、额定电流与所选公式自动计算；切换回手动填写可自行输入功率。",
+                 computed=True, mode_group="P_mode", mode_value="calc"),
         ParamDef("n_rated", "额定转速", "rpm", 3000.0, "电机额定转速。"),
         ParamDef("n_max", "最高转速", "rpm", 5000.0, "电机允许最高转速。"),
         ParamDef("M_rated", "额定转矩", "N·m", 1.27,
@@ -44,10 +79,13 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
         ParamDef("M_max", "最大转矩", "N·m", 3.81, "电机峰值转矩，用于极限推力与最大加速度。"),
     ]
     _brg_cats = [(v["name"], k) for k, v in bearings.categories().items()]
+    # 纯轴向/纯径向类别使用 P=Fa / P=Fr，当量载荷与静载荷系数不参与计算
+    _coef_cats = [k for k in bearings.categories()
+                  if not (bearings.is_axial_only(k) or bearings.is_radial_only(k))]
     brg = [
         ParamDef("brg_mode", "固定端轴承来源", "", "std",
                  "国标型号：从国标轴承库选择型号，型号只读、参数由选型结果决定；"
-                 "非标型号：自定义型号名称与额定载荷、尺寸、当量载荷系数等全部参数。",
+                 "非标型号：自定义型号名称与额定载荷、当量载荷系数、寿命与多联指数。",
                  kind="choice", choices=[("国标型号", "std"), ("非标型号", "custom")]),
         # ---- 国标：类别 + 只读型号（下拉滚轮浏览）
         ParamDef("brg_category", "固定端轴承类别", "", "deep_groove",
@@ -59,7 +97,7 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
                  visible_when={"brg_mode": ["std"]}),
         ParamDef("brg_count", "固定端联数 i", "", 1,
                  "成对/多联安装数量，额定动载荷按 i^0.7（球）或 i^(7/9)（滚子）修正。", kind="int"),
-        # ---- 非标：型号文本 + 全部参数可自定义
+        # ---- 非标：型号文本 + 参与计算的载荷/系数/指数（尺寸与接触角不参与计算，已移除）
         ParamDef("brg_custom_model", "固定端型号（非标）", "", "非标定制",
                  "非标型号名称，可直接输入（如厂家定制型号）。", kind="text",
                  visible_when={"brg_mode": ["custom"]}),
@@ -67,24 +105,21 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
                  "非标轴承基本额定动载荷。", visible_when={"brg_mode": ["custom"]}),
         ParamDef("brg_C0r", "额定静载荷 C0r（非标）", "N", 10000.0,
                  "非标轴承基本额定静载荷。", visible_when={"brg_mode": ["custom"]}),
-        ParamDef("brg_d", "内径 d（非标）", "mm", 25.0,
-                 "非标轴承内径。", visible_when={"brg_mode": ["custom"]}),
-        ParamDef("brg_D", "外径 D（非标）", "mm", 52.0,
-                 "非标轴承外径。", visible_when={"brg_mode": ["custom"]}),
-        ParamDef("brg_B", "宽度 B（非标）", "mm", 15.0,
-                 "非标轴承宽度。", visible_when={"brg_mode": ["custom"]}),
         ParamDef("brg_X0", "静载荷系数 X0（非标）", "", 0.6,
-                 "非标当量静载荷系数 X0。", visible_when={"brg_mode": ["custom"]}),
+                 "非标当量静载荷系数 X0；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_mode": ["custom"], "brg_category": _coef_cats}),
         ParamDef("brg_Y0", "静载荷系数 Y0（非标）", "", 0.5,
-                 "非标当量静载荷系数 Y0。", visible_when={"brg_mode": ["custom"]}),
+                 "非标当量静载荷系数 Y0；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_mode": ["custom"], "brg_category": _coef_cats}),
         ParamDef("brg_e", "判断系数 e（非标）", "", 0.26,
-                 "非标 Fa/Fr 判断系数 e。", visible_when={"brg_mode": ["custom"]}),
+                 "非标 Fa/Fr 判断系数 e；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_mode": ["custom"], "brg_category": _coef_cats}),
         ParamDef("brg_X", "动载荷系数 X（非标）", "", 0.56,
-                 "非标当量动载荷系数 X。", visible_when={"brg_mode": ["custom"]}),
+                 "非标当量动载荷系数 X；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_mode": ["custom"], "brg_category": _coef_cats}),
         ParamDef("brg_Y", "动载荷系数 Y（非标）", "", 1.6,
-                 "非标当量动载荷系数 Y。", visible_when={"brg_mode": ["custom"]}),
-        ParamDef("brg_angle", "接触角（非标）", "°", 0.0,
-                 "非标轴承接触角。", visible_when={"brg_mode": ["custom"]}),
+                 "非标当量动载荷系数 Y；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_mode": ["custom"], "brg_category": _coef_cats}),
         ParamDef("brg_life_exp", "寿命指数 ε（非标）", "", 3.0,
                  "非标轴承寿命指数，球轴承取 3、滚子取 10/3。", visible_when={"brg_mode": ["custom"]}),
         ParamDef("brg_row_exp", "多联指数（非标）", "", 0.7,
@@ -110,24 +145,21 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
                  "游动端非标额定动载荷。", visible_when={"brg_free_mode": ["custom"]}),
         ParamDef("brg_free_C0r", "额定静载荷 C0r（游动端非标）", "N", 10000.0,
                  "游动端非标额定静载荷。", visible_when={"brg_free_mode": ["custom"]}),
-        ParamDef("brg_free_d", "内径 d（游动端非标）", "mm", 25.0,
-                 "游动端非标内径。", visible_when={"brg_free_mode": ["custom"]}),
-        ParamDef("brg_free_D", "外径 D（游动端非标）", "mm", 52.0,
-                 "游动端非标外径。", visible_when={"brg_free_mode": ["custom"]}),
-        ParamDef("brg_free_B", "宽度 B（游动端非标）", "mm", 15.0,
-                 "游动端非标宽度。", visible_when={"brg_free_mode": ["custom"]}),
         ParamDef("brg_free_X0", "静载荷系数 X0（游动端非标）", "", 0.6,
-                 "游动端非标静载荷系数 X0。", visible_when={"brg_free_mode": ["custom"]}),
+                 "游动端非标静载荷系数 X0；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_free_mode": ["custom"], "brg_free_category": _coef_cats}),
         ParamDef("brg_free_Y0", "静载荷系数 Y0（游动端非标）", "", 0.5,
-                 "游动端非标静载荷系数 Y0。", visible_when={"brg_free_mode": ["custom"]}),
+                 "游动端非标静载荷系数 Y0；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_free_mode": ["custom"], "brg_free_category": _coef_cats}),
         ParamDef("brg_free_e", "判断系数 e（游动端非标）", "", 0.26,
-                 "游动端非标判断系数 e。", visible_when={"brg_free_mode": ["custom"]}),
+                 "游动端非标判断系数 e；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_free_mode": ["custom"], "brg_free_category": _coef_cats}),
         ParamDef("brg_free_X", "动载荷系数 X（游动端非标）", "", 0.56,
-                 "游动端非标动载荷系数 X。", visible_when={"brg_free_mode": ["custom"]}),
+                 "游动端非标动载荷系数 X；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_free_mode": ["custom"], "brg_free_category": _coef_cats}),
         ParamDef("brg_free_Y", "动载荷系数 Y（游动端非标）", "", 1.6,
-                 "游动端非标动载荷系数 Y。", visible_when={"brg_free_mode": ["custom"]}),
-        ParamDef("brg_free_angle", "接触角（游动端非标）", "°", 0.0,
-                 "游动端非标接触角。", visible_when={"brg_free_mode": ["custom"]}),
+                 "游动端非标动载荷系数 Y；纯轴向/纯径向类别不适用。",
+                 visible_when={"brg_free_mode": ["custom"], "brg_free_category": _coef_cats}),
         ParamDef("brg_free_life_exp", "寿命指数 ε（游动端非标）", "", 3.0,
                  "游动端非标寿命指数。", visible_when={"brg_free_mode": ["custom"]}),
         ParamDef("brg_free_row_exp", "多联指数（游动端非标）", "", 0.7,
@@ -136,7 +168,12 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
         ParamDef("K", "载荷系数", "", 1.2, "平稳运行、轻微冲击载荷取 1.2。"),
         ParamDef("S0", "静强度安全系数（常规）", "", 2.0, "常规载荷下轴承静强度安全系数。"),
         ParamDef("S0_max", "静强度安全系数（极限）", "", 1.5, "极限载荷下静强度安全系数。"),
-        ParamDef("Fr", "轴承径向载荷", "N", 0.0, "电缸主要受轴向力时取 0。"),
+        ParamDef("Fr_mode", "径向力需求", "", "yes",
+                 "有径向力需求：填写轴承径向载荷 Fr；无径向需求：隐藏 Fr 与计算区径向输入，计算按 Fr=0。",
+                 kind="choice", choices=[("有径向力需求", "yes"), ("无径向需求", "none")]),
+        ParamDef("Fr", "轴承径向载荷", "N", 0.0,
+                 "有径向力需求时填写；电缸主要受轴向力时取 0。",
+                 mode_group="Fr_mode", mode_value="yes"),
         ParamDef("Fa_free", "游动端轴向载荷", "N", 0.0,
                  "游动端通常不承担轴向力（轴向力由固定端承担），取 0；如有请手动填写。"),
     ]
@@ -341,7 +378,7 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
         p_calc = lambda v, e: v["Fa"]
         p_note = cat.get("dynamic_note", "") + " 仅承受轴向载荷，不宜作游动端。"
     elif bearings.is_radial_only(cat_key):
-        p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。")]
+        p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。", visible_when={"Fr_mode": ["yes"]})]
         p_formula = S("F", "r", key="Fr")
         p_calc = lambda v, e: v["Fr"]
         p_note = cat.get("dynamic_note", "") + " 轴向载荷由其它轴承承担。"
@@ -355,7 +392,7 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
         ratio = (fa_val / Fr) if Fr > 1e-9 else float("inf")
         e_val = fields.get("e", 0.26)
         if Fr > 1e-9 and ratio <= e_val:
-            p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "Fa/Fr ≤ e，P = Fr。")]
+            p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "Fa/Fr ≤ e，P = Fr。", visible_when={"Fr_mode": ["yes"]})]
             p_formula = S("F", "r", key="Fr")
             p_calc = lambda v, e: v["Fr"]
             p_note = cat.get("dynamic_note", "")
@@ -370,7 +407,8 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
         else:
             xcoef = 0.4 if cat_key == "tapered" else None
             p_inputs = [
-                InputDef("Fr", "径向载荷", "N", "p:Fr", "径向载荷。"),
+                InputDef("Fr", "径向载荷", "N", "p:Fr", "径向载荷。",
+                             visible_when={"Fr_mode": ["yes"]}),
                 InputDef("Fa", "轴向载荷", "N", fa_ref, "轴向载荷。"),
                 InputDef("Y", "动载荷系数 Y", "", y_ref, "按轴承类型查表（非标取自定义值），可手动覆盖。"),
             ]
@@ -437,13 +475,14 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
                     InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
                     InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。")]
         if bearings.is_radial_only(cat_key):
-            return [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。"),
+            return [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。", visible_when={"Fr_mode": ["yes"]}),
                     InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
                     InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。")]
         return [
             InputDef("X0", "静载荷系数 X0", "", x0_ref, "深沟球 0.6；角接触/圆锥 0.5；非标取自定义值。"),
             InputDef("Y0", "静载荷系数 Y0", "", y0_ref, "深沟球 0.5；角接触 15° 0.46、25° 0.38；非标取自定义值。"),
-            InputDef("Fr", "径向载荷", "N", "p:Fr", "电缸径向力忽略时取 0。"),
+            InputDef("Fr", "径向载荷", "N", "p:Fr", "电缸径向力忽略时取 0。",
+                     visible_when={"Fr_mode": ["yes"]}),
             InputDef("Fa", "轴向载荷", "N", fa_ref_, "常规取设计推力，极限取 F_m。",
                      conv=fa_conv, conv_note=fa_note),
             InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
@@ -486,6 +525,11 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
             note="极限载荷静强度校核，安全系数取 1.5。",
             check=s_check,
         ))
+    # 游动端轴向载荷为 0 时，隐藏受其影响的计算步骤卡片（输入框始终保留）
+    if end == "brg_free":
+        for st in steps:
+            if st.id in ("brgF_P", "brgF_life", "brgF_cycles", "brgF_static"):
+                st.hide_when_zero = "Fa_free"
     return steps
 
 
@@ -670,6 +714,36 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
 
 
 # ================================================================ 回填映射
+def _voltage_value(text) -> float:
+    """从「AC220V」/「380V」等文本中提取电压数值。"""
+    m = re.search(r"\d+(?:\.\d+)?", str(text or ""))
+    return float(m.group(0)) if m else 0.0
+
+
+def speed_computed(res, params) -> float | None:
+    """由导程与额定转速计算直线运行速度（mm/s）。"""
+    if params.get("v_mode", "manual") != "calc":
+        return None
+    ps = float(params.get("Ps", 0) or 0)
+    n = float(params.get("n_rated", 0) or 0)
+    return ps * n / 60.0
+
+
+def motor_power_computed(res, params) -> float | None:
+    """由额定电流计算功率：单相 U·I·cosφ / 三相 √3·U·I·cosφ / 视在 U·I。"""
+    if params.get("P_mode", "manual") != "calc":
+        return None
+    u = _voltage_value(params.get("U", "AC220V"))
+    i = float(params.get("I_rated", 0) or 0)
+    pf = float(params.get("PF", 0.85) or 0.85)
+    kind = params.get("P_formula", "single")
+    if kind == "three":
+        return math.sqrt(3) * u * i * pf
+    if kind == "apparent":
+        return u * i
+    return u * i * pf
+
+
 def standard_computed() -> dict:
     def life_min(res, params):
         vals = [r.value for k, r in res.items()
@@ -679,4 +753,6 @@ def standard_computed() -> dict:
         "a_rated": lambda res, p: res["a_rated"].value if "a_rated" in res else None,
         "a_max": lambda res, p: res["a_max"].value if "a_max" in res else None,
         "life_actual": life_min,
+        "Pmotor_calc": motor_power_computed,
+        "v_calc": speed_computed,
     }
