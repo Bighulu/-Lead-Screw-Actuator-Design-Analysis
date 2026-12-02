@@ -46,6 +46,54 @@ def _apply_doc_round(step_id: str, value: float) -> float:
     return round(value, n) if kind == "dec" else _round_sig(value, n)
 
 
+# 单位换算组：value = 该单位 1 个数值对应的基准单位数值
+# 长度基准 mm / 力基准 N / 转矩基准 N·m / 惯量基准 kg·mm² / 压强基准 MPa / 质量基准 kg
+UNIT_GROUPS = {
+    "length": {
+        "label": "长度", "base": "mm",
+        "units": [("mm", 1.0), ("cm", 10.0), ("m", 1000.0), ("inch", 25.4)],
+    },
+    "force": {
+        "label": "力", "base": "N",
+        "units": [("N", 1.0), ("kN", 1000.0)],
+    },
+    "torque": {
+        "label": "转矩", "base": "N·m",
+        "units": [("N·m", 1.0), ("N·mm", 0.001), ("kgf·m", 9.80665)],
+    },
+    "inertia": {
+        "label": "惯量", "base": "kg·mm²",
+        "units": [("kg·mm²", 1.0), ("kg·m²", 1e6)],
+    },
+    "pressure": {
+        "label": "压强", "base": "MPa",
+        "units": [("MPa", 1.0), ("kPa", 0.001), ("Pa", 1e-6)],
+    },
+}
+
+
+# 参数所属单位组（未列出的参数不支持单位切换）
+PARAM_UNIT_GROUP = {
+    "S": "length", "d0": "length", "Ps": "length", "d1": "length",
+    "d_inner": "length", "L_screw": "length", "L_install": "length",
+    "journal": "length", "gap": "length", "H": "length",
+    "F_design": "force", "Fr": "force", "Fa_free": "force",
+    "M_rated": "torque", "M_max": "torque", "Mz": "torque",
+    "J_rot_manual": "inertia", "J_motor": "inertia", "J_coupling": "inertia",
+    "p_allow": "pressure", "sigma_allow": "pressure",
+}
+
+
+def unit_group_for(key: str) -> str | None:
+    return PARAM_UNIT_GROUP.get(key)
+
+
+def convert_unit(value: float, group: str, from_unit: str, to_unit: str) -> float:
+    """在单位组的两个单位间换算数值。"""
+    units = dict(UNIT_GROUPS[group]["units"])
+    return value * units[from_unit] / units[to_unit]
+
+
 # 参数符号映射：界面在参数名称后显示对应符号，与公式符号保持一致
 PARAM_SYMBOLS = {
     "F_design": "F设计", "S": "S", "v": "v", "N_target": "N目标",

@@ -245,6 +245,23 @@ def test_param_symbols():
             for p in ps if p.key == "eta"] == ["η"]
 
 
+def test_unit_conversion_and_groups():
+    """单位切换：显示换算正确，内部基准单位不变。"""
+    from app.core.engine import convert_unit, UNIT_GROUPS, unit_group_for
+    assert unit_group_for("S") == "length"
+    assert unit_group_for("F_design") == "force"
+    assert unit_group_for("eta") is None  # 百分比不支持切换
+    assert abs(convert_unit(120.0, "length", "mm", "cm") - 12.0) < 1e-9
+    assert abs(convert_unit(15.0, "length", "cm", "mm") - 150.0) < 1e-9
+    assert abs(convert_unit(1.0, "force", "kN", "N") - 1000.0) < 1e-9
+    assert abs(convert_unit(1.0, "inertia", "kg·m²", "kg·mm²") - 1e6) < 1e-6
+    # 所有组单位往返换算回到原值
+    for g, cfg in UNIT_GROUPS.items():
+        for u, _ in cfg["units"]:
+            assert abs(convert_unit(convert_unit(7.0, g, u, cfg["base"]),
+                                    g, cfg["base"], u) - 7.0) < 1e-6, (g, u)
+
+
 def test_project_load_keeps_manual_inertia():
     """项目加载不得覆盖用户明确填写的实测惯量。"""
     import tempfile, os

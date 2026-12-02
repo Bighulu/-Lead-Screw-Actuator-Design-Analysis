@@ -240,11 +240,13 @@ class HomePage(QWidget):
             self.refresh()
 
     def new_project(self):
+        hide_popups(self)
         dlg = NewProjectDialog(self)
         if dlg.exec() == QDialog.Accepted:
             name, code, st = dlg.values()
             proj = Project.create(name, code, st)
             self.refresh()
+            hide_popups(self)
             self._open(proj)
 
 

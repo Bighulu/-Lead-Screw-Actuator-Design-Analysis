@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..core.formula import fmt_val
 from ..core import bearings
+from ..core.engine import unit_group_for, convert_unit, UNIT_GROUPS
 
 
 def plain_str(v) -> str:
@@ -51,11 +52,21 @@ def github_footer() -> QLabel:
 
 
 def hide_popups(widget):
-    """隐藏 widget 内所有下拉弹窗与打开的帮助弹窗（显隐/重建前调用）。"""
+    """隐藏所有下拉弹窗与打开的帮助弹窗（显隐/重建/切换前调用）。
+
+    下拉弹窗是独立的顶层窗口，可能已脱离原 widget 树，因此同时遍历
+    QApplication 的顶层窗口关闭 ComboBox 弹窗容器。
+    """
     if widget is None:
         return
     for combo in widget.findChildren(QComboBox):
         combo.hidePopup()
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app:
+        for top in app.topLevelWidgets():
+            if top.isVisible() and "ComboBoxPrivateContainer" in type(top).__name__:
+                top.hide()
     for dlg in widget.findChildren(QDialog):
         if dlg.isVisible():
             dlg.hide()
@@ -219,18 +230,27 @@ class ParamRow(QWidget):
         lay.setContentsMargins(8, 3, 8, 3)
         lay.setSpacing(8)
 
-        # 名称：左对齐，文字后以公式字体显示对应符号
-        label_text = pdef.label
-        if pdef.symbol and pdef.symbol != "—":
-            label_text = (f"{pdef.label}  "
-                          f'<span style="font-family:\'Cambria Math\',\'Times New Roman\',serif;'
-                          f'font-size:12pt;color:#1d4ed8;">{pdef.symbol}</span>')
-        self.label = QLabel(label_text)
-        self.label.setFixedWidth(210)
+        # 名称：左对齐；符号用独立 QLabel + QFont 保证公式字体真正生效
+        name_wrap = QHBoxLayout()
+        name_wrap.setSpacing(4)
+        self.label = QLabel(pdef.label)
         self.label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.label.setTextFormat(Qt.RichText)
         self.label.setToolTip(pdef.meaning)
-        lay.addWidget(self.label)
+        name_wrap.addWidget(self.label)
+        self.symbol_label = QLabel(pdef.symbol if pdef.symbol and pdef.symbol != "—" else "")
+        if self.symbol_label.text():
+            # 与 Word 公式/公式标签一致的字体（Cambria Math）
+            font = QFont("Cambria Math")
+            font.setPointSizeF(12.0)
+            self.symbol_label.setFont(font)
+            self.symbol_label.setStyleSheet("color:#1d4ed8;")
+            self.symbol_label.setToolTip("参数符号（与公式中一致）")
+        name_wrap.addWidget(self.symbol_label)
+        name_wrap.addStretch(1)
+        name_container = QWidget()
+        name_container.setLayout(name_wrap)
+        name_container.setFixedWidth(210)
+        lay.addWidget(name_container)
 
         # 名称与输入框之间：对应计算公式（符号表达式）
         self.formula_label = QLabel()
@@ -241,8 +261,20 @@ class ParamRow(QWidget):
         self.formula_label.setMinimumWidth(180)
         lay.addWidget(self.formula_label, 1)
 
+        # 单位切换支持：内部始终用基准单位存储，界面按所选单位显示
+        self.unit_group = unit_group_for(pdef.key)
+        self.unit_key = f"_unit_{pdef.key}"
+        self.current_unit = project.params.get(self.unit_key)
+        if self.unit_group:
+            valid = [u for u, _ in UNIT_GROUPS[self.unit_group]["units"]]
+            if self.current_unit not in valid:
+                self.current_unit = UNIT_GROUPS[self.unit_group]["base"]
+        else:
+            self.current_unit = None
+
         self.editor = None
         self.value_label = None
+        self.unit_combo = None
         editor_wrap = QHBoxLayout()
         editor_wrap.setSpacing(6)
         if pdef.computed:
@@ -271,13 +303,25 @@ class ParamRow(QWidget):
             self.editor.valueChanged.connect(lambda v: self.changed.emit(pdef.key, v))
             editor_wrap.addWidget(self.editor)
         else:
-            self.editor = _num_spin(project.params.get(pdef.key, pdef.default))
-            self.editor.valueChanged.connect(lambda v: self.changed.emit(pdef.key, float(v)))
+            base_val = float(project.params.get(pdef.key, pdef.default) or 0.0)
+            shown = self._to_current(base_val)
+            self.editor = _num_spin(shown)
+            self.editor.valueChanged.connect(self._on_value)
             editor_wrap.addWidget(self.editor)
+            if self.unit_group:
+                self.unit_combo = QComboBox()
+                for u, _ in UNIT_GROUPS[self.unit_group]["units"]:
+                    self.unit_combo.addItem(u, u)
+                idx = self.unit_combo.findData(self.current_unit)
+                if idx >= 0:
+                    self.unit_combo.setCurrentIndex(idx)
+                self.unit_combo.setToolTip("切换显示单位；内部计算自动换算，不影响公式")
+                self.unit_combo.currentIndexChanged.connect(self._on_unit_change)
+                editor_wrap.addWidget(self.unit_combo)
         lay.addLayout(editor_wrap)
 
-        # 单位：右对齐，位于输入框之后
-        self.unit = QLabel(pdef.unit)
+        # 单位：右对齐，位于输入框之后（支持切换时显示当前单位）
+        self.unit = QLabel(self.current_unit or pdef.unit)
         self.unit.setProperty("muted", True)
         self.unit.setFixedWidth(64)
         self.unit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -305,6 +349,40 @@ class ParamRow(QWidget):
         if isinstance(self.editor, QComboBox):
             self.editor.hidePopup()
         self.setVisible(self.pdef.is_visible(self.project.params))
+
+    def _to_current(self, base_value: float) -> float:
+        """基准单位值 → 当前显示单位值。"""
+        if not self.unit_group:
+            return base_value
+        base = UNIT_GROUPS[self.unit_group]["base"]
+        return convert_unit(base_value, self.unit_group, base, self.current_unit)
+
+    def _to_base(self, shown_value: float) -> float:
+        """当前显示单位值 → 基准单位值。"""
+        if not self.unit_group:
+            return shown_value
+        base = UNIT_GROUPS[self.unit_group]["base"]
+        return convert_unit(shown_value, self.unit_group, self.current_unit, base)
+
+    def _on_value(self, v):
+        self.changed.emit(self.pdef.key, float(self._to_base(float(v))))
+
+    def _on_unit_change(self, idx):
+        """切换单位：保持基准值不变，仅重算显示值。"""
+        new_unit = self.unit_combo.itemData(idx)
+        if not new_unit or new_unit == self.current_unit:
+            return
+        old_unit = self.current_unit
+        self.current_unit = new_unit
+        base = UNIT_GROUPS[self.unit_group]["base"]
+        shown = self.editor.value()
+        base_val = convert_unit(shown, self.unit_group, old_unit, base)
+        self.editor.blockSignals(True)
+        self.editor.setValue(self._to_current(base_val))
+        self.editor.blockSignals(False)
+        self.unit.setText(new_unit)
+        # 单位选择持久化到项目参数（键 _unit_<key>）
+        self.changed.emit(self.unit_key, new_unit)
 
     def _toggle(self):
         self._plain = not self._plain
@@ -342,6 +420,8 @@ class ParamRow(QWidget):
             self.editor.blockSignals(False)
 
     def _on_choice(self, idx):
+        # 选择瞬间立即收起下拉弹窗，避免切换/重建时残留浮动窗口
+        self.editor.hidePopup()
         self.changed.emit(self.pdef.key, self.editor.itemData(idx))
 
     def _on_text(self):
@@ -362,6 +442,17 @@ class ParamRow(QWidget):
             return
         if self.editor is None:
             return
+        # 单位选择同步（可能被导入项目改变）
+        if self.unit_group and self.unit_combo:
+            saved_unit = self.project.params.get(self.unit_key, UNIT_GROUPS[self.unit_group]["base"])
+            if saved_unit != self.current_unit:
+                self.current_unit = saved_unit
+                idx = self.unit_combo.findData(saved_unit)
+                if idx >= 0:
+                    self.unit_combo.blockSignals(True)
+                    self.unit_combo.setCurrentIndex(idx)
+                    self.unit_combo.blockSignals(False)
+                self.unit.setText(saved_unit)
         self.editor.blockSignals(True)
         cur = self.project.params.get(self.pdef.key)
         if isinstance(self.editor, QComboBox):
@@ -373,7 +464,7 @@ class ParamRow(QWidget):
         elif isinstance(self.editor, QSpinBox):
             self.editor.setValue(int(cur or 0))
         else:
-            self.editor.setValue(float(cur or 0))
+            self.editor.setValue(self._to_current(float(cur or 0)))
         self.editor.blockSignals(False)
 
 

@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QListWidget,
     QStackedWidget, QComboBox, QFileDialog, QMessageBox, QListWidgetItem,
+    QScrollArea,
 )
 
 from ..core.engine import Engine
@@ -107,6 +108,11 @@ class ProjectPage(QWidget):
     def rebuild_pages(self):
         # 显隐/重建前先收起所有下拉弹窗与帮助弹窗，避免残留浮动窗口
         hide_popups(self)
+        # 重建前逐一收起旧页面 combo 的 popup（它们是顶层窗口，deleteLater 后无法再找到）
+        for combo in self.findChildren(QComboBox):
+            combo.hidePopup()
+        # 记录当前滚动位置，重建后恢复，避免页面弹回顶部
+        scroll_positions = [p.verticalScrollBar().value() for p in self.stack.findChildren(QScrollArea)]
         row = max(self.nav.currentRow(), 0)
         self.nav.blockSignals(True)
         self.nav.clear()
@@ -131,6 +137,9 @@ class ProjectPage(QWidget):
         self.stack.setCurrentIndex(self.nav.currentRow())
         # 重建页面后必须刷新，否则按获取方式/条件显隐的规则不会生效
         self.refresh()
+        areas = self.stack.findChildren(QScrollArea)
+        for area, pos in zip(areas, scroll_positions):
+            area.verticalScrollBar().setValue(pos)
         self._sig = self.engine.structure_signature()
         self._rebuild_pending = False
 
@@ -141,6 +150,7 @@ class ProjectPage(QWidget):
 
     # ------------------------------------------------------------ 变更处理
     def _after_change(self):
+        hide_popups(self)  # 参数变更即刻收起下拉/帮助弹窗
         self.engine.rebuild()
         self.refresh()
         if self.engine.structure_signature() != self._sig and not self._rebuild_pending:
