@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import base64
+import json
 import time
 
 from docx import Document
@@ -87,7 +89,8 @@ def export_document(project, engine, path: str):
         st.paragraph_format.space_after = Pt(5)
 
     # 标题
-    doc.add_heading(f"{project.code or project.name}设计计算说明书", level=1)
+    h1 = doc.add_heading(f"{project.code or project.name}设计计算说明书", level=1)
+    h1.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p = doc.add_paragraph()
     r = p.add_run(f"电缸类型：{type_name(project.screw_type)}    "
                   f"生成日期：{time.strftime('%Y-%m-%d')}")
@@ -169,5 +172,14 @@ def export_document(project, engine, path: str):
     fr = fp.add_run("本说明书由“电缸设计计算”软件自动生成。轴承额定载荷为国标尺寸系列样册参考值，"
                     "正式选型请以所选厂家样册为准；重力加速度、惯量等参数以项目填写值为准。")
     _set_font(fr, size=9, color=(0x9C, 0xA3, 0xAF))
+
+    # 机器可读项目数据：写入正文末尾的隐藏段落（Word 文档属性有 255 字符限制）。
+    # 正文选型参数表可直接修改，重新导入时表内数值优先覆盖这里的数据。
+    payload = base64.b64encode(
+        json.dumps(project.to_dict(), ensure_ascii=False).encode("utf-8")).decode("ascii")
+    meta_par = doc.add_paragraph()
+    meta_run = meta_par.add_run("ACTUATOR_PROJECT_DATA:" + payload)
+    _set_font(meta_run, size=1, color=(0xFF, 0xFF, 0xFF))
+    doc.core_properties.category = "电缸设计计算项目模板"
 
     doc.save(path)

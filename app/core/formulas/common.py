@@ -43,21 +43,95 @@ def base_param_groups(screw_params: list, extra_groups: list | None = None,
                  "电机额定输出转矩，可按 M≈9550×P(kW)/n 估算后填写。"),
         ParamDef("M_max", "最大转矩", "N·m", 3.81, "电机峰值转矩，用于极限推力与最大加速度。"),
     ]
+    _brg_cats = [(v["name"], k) for k, v in bearings.categories().items()]
     brg = [
+        ParamDef("brg_mode", "固定端轴承来源", "", "std",
+                 "国标型号：从国标轴承库选择型号，型号只读、参数由选型结果决定；"
+                 "非标型号：自定义型号名称与额定载荷、尺寸、当量载荷系数等全部参数。",
+                 kind="choice", choices=[("国标型号", "std"), ("非标型号", "custom")]),
+        # ---- 国标：类别 + 只读型号（下拉滚轮浏览）
         ParamDef("brg_category", "固定端轴承类别", "", "deep_groove",
-                 "切换类别后，当量载荷公式、寿命指数自动切换。", kind="choice",
-                 choices=[(v["name"], k) for k, v in bearings.categories().items()]),
+                 "决定当量载荷公式形态（国标型号按库、非标型号按自定义系数）。", kind="choice",
+                 choices=_brg_cats),
         ParamDef("brg_model", "固定端轴承型号", "", "6205",
-                 "国标尺寸系列常用型号，额定载荷自动引用（可在计算区手动覆盖）。", kind="choice"),
+                 "国标尺寸系列型号；型号由选型结果决定、只读锁定，可用鼠标滚轮上下浏览选择；"
+                 "额定载荷等参数自动引用。", kind="choice",
+                 visible_when={"brg_mode": ["std"]}),
         ParamDef("brg_count", "固定端联数 i", "", 1,
                  "成对/多联安装数量，额定动载荷按 i^0.7（球）或 i^(7/9)（滚子）修正。", kind="int"),
+        # ---- 非标：型号文本 + 全部参数可自定义
+        ParamDef("brg_custom_model", "固定端型号（非标）", "", "非标定制",
+                 "非标型号名称，可直接输入（如厂家定制型号）。", kind="text",
+                 visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_Cr", "额定动载荷 Cr（非标）", "N", 10000.0,
+                 "非标轴承基本额定动载荷。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_C0r", "额定静载荷 C0r（非标）", "N", 10000.0,
+                 "非标轴承基本额定静载荷。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_d", "内径 d（非标）", "mm", 25.0,
+                 "非标轴承内径。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_D", "外径 D（非标）", "mm", 52.0,
+                 "非标轴承外径。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_B", "宽度 B（非标）", "mm", 15.0,
+                 "非标轴承宽度。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_X0", "静载荷系数 X0（非标）", "", 0.6,
+                 "非标当量静载荷系数 X0。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_Y0", "静载荷系数 Y0（非标）", "", 0.5,
+                 "非标当量静载荷系数 Y0。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_e", "判断系数 e（非标）", "", 0.26,
+                 "非标 Fa/Fr 判断系数 e。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_X", "动载荷系数 X（非标）", "", 0.56,
+                 "非标当量动载荷系数 X。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_Y", "动载荷系数 Y（非标）", "", 1.6,
+                 "非标当量动载荷系数 Y。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_angle", "接触角（非标）", "°", 0.0,
+                 "非标轴承接触角。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_life_exp", "寿命指数 ε（非标）", "", 3.0,
+                 "非标轴承寿命指数，球轴承取 3、滚子取 10/3。", visible_when={"brg_mode": ["custom"]}),
+        ParamDef("brg_row_exp", "多联指数（非标）", "", 0.7,
+                 "非标多联修正指数，球 0.7、滚子 7/9。", visible_when={"brg_mode": ["custom"]}),
+
+        ParamDef("brg_free_mode", "游动端轴承来源", "", "std",
+                 "国标型号或自定义非标型号，可与固定端独立设置。",
+                 kind="choice", choices=[("国标型号", "std"), ("非标型号", "custom")]),
+        # ---- 游动端国标
         ParamDef("brg_free_category", "游动端轴承类别", "", "deep_groove",
-                 "游动端可与固定端选择不同类别，公式与寿命指数独立切换。", kind="choice",
-                 choices=[(v["name"], k) for k, v in bearings.categories().items()]),
+                 "游动端可与固定端选择不同类别，决定当量载荷公式形态。", kind="choice",
+                 choices=_brg_cats),
         ParamDef("brg_free_model", "游动端轴承型号", "", "6205",
-                 "游动端主要承受径向力；额定载荷自动引用（可在计算区手动覆盖）。", kind="choice"),
+                 "游动端型号只读锁定，可用滚轮浏览选择。", kind="choice",
+                 visible_when={"brg_free_mode": ["std"]}),
         ParamDef("brg_free_count", "游动端联数 i", "", 1,
                  "游动端成对/多联安装数量。", kind="int"),
+        # ---- 游动端非标
+        ParamDef("brg_free_custom_model", "游动端型号（非标）", "", "非标定制",
+                 "游动端非标型号名称，可直接输入。", kind="text",
+                 visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_Cr", "额定动载荷 Cr（游动端非标）", "N", 10000.0,
+                 "游动端非标额定动载荷。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_C0r", "额定静载荷 C0r（游动端非标）", "N", 10000.0,
+                 "游动端非标额定静载荷。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_d", "内径 d（游动端非标）", "mm", 25.0,
+                 "游动端非标内径。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_D", "外径 D（游动端非标）", "mm", 52.0,
+                 "游动端非标外径。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_B", "宽度 B（游动端非标）", "mm", 15.0,
+                 "游动端非标宽度。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_X0", "静载荷系数 X0（游动端非标）", "", 0.6,
+                 "游动端非标静载荷系数 X0。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_Y0", "静载荷系数 Y0（游动端非标）", "", 0.5,
+                 "游动端非标静载荷系数 Y0。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_e", "判断系数 e（游动端非标）", "", 0.26,
+                 "游动端非标判断系数 e。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_X", "动载荷系数 X（游动端非标）", "", 0.56,
+                 "游动端非标动载荷系数 X。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_Y", "动载荷系数 Y（游动端非标）", "", 1.6,
+                 "游动端非标动载荷系数 Y。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_angle", "接触角（游动端非标）", "°", 0.0,
+                 "游动端非标接触角。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_life_exp", "寿命指数 ε（游动端非标）", "", 3.0,
+                 "游动端非标寿命指数。", visible_when={"brg_free_mode": ["custom"]}),
+        ParamDef("brg_free_row_exp", "多联指数（游动端非标）", "", 0.7,
+                 "游动端非标多联修正指数。", visible_when={"brg_free_mode": ["custom"]}),
         ParamDef("journal", "固定端轴颈直径", "mm", 25.0, "用于轴承内径匹配参考。"),
         ParamDef("K", "载荷系数", "", 1.2, "平稳运行、轻微冲击载荷取 1.2。"),
         ParamDef("S0", "静强度安全系数（常规）", "", 2.0, "常规载荷下轴承静强度安全系数。"),
@@ -226,19 +300,32 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
                fa_ref: str, fa_val: float, end_name: str, params: dict,
                with_max: bool) -> list:
     """一端轴承的完整校核步骤：动载荷修正→当量动载荷→寿命→循环换算→静强度。"""
+    end = "brg_free" if ns == "bf" else "brg"
+    fields = bearings.bearing_fields_for(params, end)  # 国标/非标统一字段
     cat = bearings.categories().get(cat_key, {})
-    row_exp = cat.get("row_exp", 0.7)
-    life_exp = cat.get("life_exp", 3.0)
-    row_txt = "0.7" if abs(row_exp - 0.7) < 1e-6 else "7/9"
-    exp_txt = "3" if abs(life_exp - 3) < 1e-6 else "10/3"
+    row_exp = fields.get("row_exp", cat.get("row_exp", 0.7))
+    life_exp = fields.get("life_exp", cat.get("life_exp", 3.0))
+    row_txt = ("0.7" if abs(row_exp - 0.7) < 1e-6 else
+               "7/9" if abs(row_exp - 7/9) < 1e-3 else f"{row_exp:g}")
+    exp_txt = ("3" if abs(life_exp - 3) < 1e-6 else
+               "10/3" if abs(life_exp - 10/3) < 1e-3 else f"{life_exp:g}")
     Fr = params.get("Fr", 0.0)
+    is_custom = params.get(f"{end}_mode") == "custom"
+    # 额定载荷引用：国标取库字段 b:Cr / bf:Cr，非标取选型参数 p:brg_Cr 等
+    cr_ref = f"p:{end}_Cr" if is_custom else ns + ":Cr"
+    c0r_ref = f"p:{end}_C0r" if is_custom else ns + ":C0r"
+    x0_ref = f"p:{end}_X0" if is_custom else ns + ":X0"
+    y0_ref = f"p:{end}_Y0" if is_custom else ns + ":Y0"
+    x_ref = f"p:{end}_X" if is_custom else ns + ":X"
+    y_ref = f"p:{end}_Y" if is_custom else ns + ":Y"
 
     steps = [StepDef(
         id=prefix + "C", title=f"{end_name}额定动载荷修正",
         desc=f"{end_name}选用 {model}（{cat.get('name', '')}），按安装联数修正额定动载荷。",
         inputs=[
             InputDef("i", "安装联数", "", count_ref, "成对/多联安装数量。"),
-            InputDef("C1", "单套额定动载荷", "N", ns + ":Cr", "轴承样册基本额定动载荷，可手动覆盖。",
+            InputDef("C1", "单套额定动载荷", "N", cr_ref,
+                     "国标取轴承库额定载荷；非标取自定义输入值。可手动覆盖。",
                      conv=0.001, conv_note="N→kN"),
         ],
         out_sym=S("C", "轴承"), out_unit="kN",
@@ -248,11 +335,16 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
     )]
 
     # ---- 当量动载荷（按类别自动切换公式）
-    if cat_key == "thrust":
+    if bearings.is_axial_only(cat_key):
         p_inputs = [InputDef("Fa", "轴向载荷", "N", fa_ref, "推力轴承仅承受轴向载荷。")]
         p_formula = S("F", "a", key="Fa")
         p_calc = lambda v, e: v["Fa"]
-        p_note = "推力球轴承：P = Fa，不允许径向载荷（不宜作游动端）。"
+        p_note = cat.get("dynamic_note", "") + " 仅承受轴向载荷，不宜作游动端。"
+    elif bearings.is_radial_only(cat_key):
+        p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。")]
+        p_formula = S("F", "r", key="Fr")
+        p_calc = lambda v, e: v["Fr"]
+        p_note = cat.get("dynamic_note", "") + " 轴向载荷由其它轴承承担。"
     elif Fr <= 1e-9 and cat_key == "deep_groove":
         p_inputs = [InputDef("Fa", "轴向载荷", "N", fa_ref,
                              "径向力忽略时深沟球轴承当量动载荷取轴向力。")]
@@ -261,7 +353,7 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
         p_note = "深沟球轴承纯轴向（Fr≈0）：P = Fa。"
     else:
         ratio = (fa_val / Fr) if Fr > 1e-9 else float("inf")
-        e_val = bearings.bearing_fields(cat_key, model).get("e", 0.26)
+        e_val = fields.get("e", 0.26)
         if Fr > 1e-9 and ratio <= e_val:
             p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "Fa/Fr ≤ e，P = Fr。")]
             p_formula = S("F", "r", key="Fr")
@@ -269,7 +361,7 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
             p_note = cat.get("dynamic_note", "")
         elif Fr <= 1e-9:
             p_inputs = [
-                InputDef("Y", "动载荷系数 Y", "", ns + ":Y", "按轴承类型/接触角查表，可手动覆盖。"),
+                InputDef("Y", "动载荷系数 Y", "", y_ref, "按轴承类型/接触角查表（非标取自定义值），可手动覆盖。"),
                 InputDef("Fa", "轴向载荷", "N", fa_ref, "纯轴向时 X·Fr 项为 0。"),
             ]
             p_formula = R(S("Y", key="Y"), S("F", "a", key="Fa"))
@@ -280,11 +372,11 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
             p_inputs = [
                 InputDef("Fr", "径向载荷", "N", "p:Fr", "径向载荷。"),
                 InputDef("Fa", "轴向载荷", "N", fa_ref, "轴向载荷。"),
-                InputDef("Y", "动载荷系数 Y", "", ns + ":Y", "按轴承类型查表，可手动覆盖。"),
+                InputDef("Y", "动载荷系数 Y", "", y_ref, "按轴承类型查表（非标取自定义值），可手动覆盖。"),
             ]
             if xcoef is None:
-                p_inputs.insert(0, InputDef("X", "动载荷系数 X", "", ns + ":X",
-                                            "按接触角查表，可手动覆盖。"))
+                p_inputs.insert(0, InputDef("X", "动载荷系数 X", "", x_ref,
+                                            "按接触角查表（非标取自定义值），可手动覆盖。"))
                 p_formula = R(S("X", key="X"), S("F", "r", key="Fr"), O("+"),
                               S("Y", key="Y"), S("F", "a", key="Fa"))
                 p_calc = lambda v, e: v["X"] * v["Fr"] + v["Y"] * v["Fa"]
@@ -339,24 +431,31 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
 
     # ---- 静强度（常规 / 极限）
     def static_inputs(fa_ref_, s0_ref, fa_conv=1.0, fa_note=""):
-        if cat_key == "thrust":
+        if bearings.is_axial_only(cat_key):
             return [InputDef("Fa", "轴向载荷", "N", fa_ref_, "推力轴承 P0 = Fa。",
                              conv=fa_conv, conv_note=fa_note),
-                    InputDef("C0", "额定静载荷", "N", ns + ":C0r", "轴承样册 C0r，可手动覆盖。"),
+                    InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
+                    InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。")]
+        if bearings.is_radial_only(cat_key):
+            return [InputDef("Fr", "径向载荷", "N", "p:Fr", "圆柱滚子/滚针仅承受径向载荷。"),
+                    InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
                     InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。")]
         return [
-            InputDef("X0", "静载荷系数 X0", "", ns + ":X0", "深沟球 0.6；角接触/圆锥 0.5，可手动覆盖。"),
-            InputDef("Y0", "静载荷系数 Y0", "", ns + ":Y0", "深沟球 0.5；角接触 15° 0.46、25° 0.38，可手动覆盖。"),
+            InputDef("X0", "静载荷系数 X0", "", x0_ref, "深沟球 0.6；角接触/圆锥 0.5；非标取自定义值。"),
+            InputDef("Y0", "静载荷系数 Y0", "", y0_ref, "深沟球 0.5；角接触 15° 0.46、25° 0.38；非标取自定义值。"),
             InputDef("Fr", "径向载荷", "N", "p:Fr", "电缸径向力忽略时取 0。"),
             InputDef("Fa", "轴向载荷", "N", fa_ref_, "常规取设计推力，极限取 F_m。",
                      conv=fa_conv, conv_note=fa_note),
-            InputDef("C0", "额定静载荷", "N", ns + ":C0r", "轴承样册 C0r，可手动覆盖。"),
+            InputDef("C0", "额定静载荷", "N", c0r_ref, "国标取样册 C0r；非标取自定义值。可手动覆盖。"),
             InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。"),
         ]
 
-    if cat_key == "thrust":
+    if bearings.is_axial_only(cat_key):
         s_formula = S("F", "a", key="Fa")
         s_calc = lambda v, e: v["Fa"]
+    elif bearings.is_radial_only(cat_key):
+        s_formula = S("F", "r", key="Fr")
+        s_calc = lambda v, e: v["Fr"]
     else:
         s_formula = R(S("X", "0", key="X0"), S("F", "r", key="Fr"), O("+"),
                       S("Y", "0", key="Y0"), S("F", "a", key="Fa"))
@@ -399,11 +498,15 @@ def bearing_section(params: dict, num="2.4") -> SectionDef:
                        "p:F_design", params.get("F_design", 0.0), "固定端", params, True)
     steps += _end_steps("brgF_", "bf", free_cat, free_model, "p:brg_free_count",
                         "p:Fa_free", params.get("Fa_free", 0.0), "游动端", params, False)
-    desc = (f"固定端轴颈 {params.get('journal', 25):g} mm，选用 {fix_model}"
-            f"（{bearings.category_name(fix_cat)}）；游动端选用 {free_model}"
+    fix_name = (params.get("brg_custom_model", "非标定制")
+                if params.get("brg_mode") == "custom" else fix_model)
+    free_name = (params.get("brg_free_custom_model", "非标定制")
+                 if params.get("brg_free_mode") == "custom" else free_model)
+    desc = (f"固定端轴颈 {params.get('journal', 25):g} mm，选用 {fix_name}"
+            f"（{bearings.category_name(fix_cat)}）；游动端选用 {free_name}"
             f"（{bearings.category_name(free_cat)}）。两端类别独立选择、独立校核；"
             "轴向力主要由固定端承担，游动端轴向载荷默认 0（可手动填写）。"
-            "样册系数均可在计算区切换手动输入覆盖。")
+            "国标型号的样册系数可在计算区切换手动输入覆盖；非标型号使用自定义参数。")
     return SectionDef("bearing", "轴承选型计算", desc, steps)
 
 

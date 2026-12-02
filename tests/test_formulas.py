@@ -88,10 +88,17 @@ def test_full_precision_mode():
 
 
 def test_manual_override():
+    # 共享字段（M_rated 等选型参数）统一以 project.params 为单一数据源：
+    # 手动值须回写 params，不能只写局部 override。
     proj = make_project()
-    proj.overrides["thrust.M_rated"] = {"mode": "manual", "value": 2.0}
+    proj.params["M_rated"] = 2.0
     eng = Engine(proj)
     approx(eng.results["thrust"].value, (2.0 - 0.25) * 2 * PI * 0.8 / 0.003, 1e-6)
+    # 步骤派生值（如 brg_C 的 C1 来自 b:Cr 样册）仍可用局部 override
+    proj2 = make_project()
+    proj2.overrides["brg_C.C1"] = {"mode": "manual", "value": 20.0}  # N，经 conv=0.001 → kN
+    eng2 = Engine(proj2)
+    approx(eng2.results["brg_C"].value, 20.0 * 0.001, 1e-6)
 
 
 def test_bearing_category_switch():
@@ -317,6 +324,108 @@ def test_calculator_evaluate():
         assert abs(val - exp) <= 1e-6 * max(abs(exp), 1), (expr, val, exp)
     val, err = c.evaluate("1/0")
     assert err == "除数为零"
+
+
+def test_shared_params_single_source():
+    """共享字段（导程/效率/设计力）单一数据源：改一处所有引用步骤同步。"""
+    from app.core.engine import Engine, shared_param_key
+    assert shared_param_key("p:Ps") == "Ps"
+    assert shared_param_key("p:eta") == "eta"
+    assert shared_param_key("p:F_design") == "F_design"
+    assert shared_param_key("s:life_screw") is None  # 步骤派生值不共享
+
+    p = make_project(round_mode="full")
+    e = Engine(p)
+    # 修改导程：所有引用 p:Ps 的步骤输入应读到同一值
+    p.params["Ps"] = 5.0
+    e.rebuild()
+    for sec in e.flow.sections:
+        for st in sec.steps:
+            for inp in st.inputs:
+                if inp.ref == "p:Ps":
+                    _, _, val = e.input_state(st, inp)
+                    assert abs(val - 5.0) < 1e-9, (st.id, inp.key, val)
+    # 推力与导程成反比：5mm 时推力应小于 3mm
+    f5 = e.results["thrust"].value
+    p.params["Ps"] = 3.0
+    e.rebuild()
+    f3 = e.results["thrust"].value
+    assert f5 < f3
+
+    # 效率同理：所有引用 p:eta 的步骤同步
+    p.params["eta"] = 75.0
+    e.rebuild()
+    for sec in e.flow.sections:
+        for st in sec.steps:
+            for inp in st.inputs:
+                if inp.ref == "p:eta":
+                    _, _, val = e.input_state(st, inp)
+                    assert abs(val - 75.0) < 1e-9, (st.id, inp.key, val)
+
+    # normalize 清除历史共享 override
+    p.overrides["thrust.Ps"] = {"mode": "manual", "value": 9.0}
+    assert e.normalize_shared_overrides() == 1
+    assert "thrust.Ps" not in p.overrides
+
+
+def test_extended_bearing_categories():
+    """扩展轴承库：新增类别齐全、字段完整、当量载荷规则正确。"""
+    from app.core import bearings
+    required = ["four_point", "cylindrical_roller", "double_row_angular",
+                "self_aligning", "needle_roller", "thrust_roller"]
+    for cat in required:
+        assert cat in bearings.categories(), cat
+        ms = bearings.models(cat)
+        assert len(ms) > 0, cat
+        for m in ms:
+            for f in ("model", "d", "D", "B", "Cr", "C0r", "X0", "Y0", "e", "X", "Y", "angle"):
+                assert f in m, (cat, m["model"], f)
+    # 当量载荷规则
+    assert bearings.equivalent_dynamic("thrust_roller", 100, 500, 0, 0, 0) == 500
+    assert bearings.equivalent_dynamic("cylindrical_roller", 800, 100, 0, 1, 0) == 800
+    assert bearings.equivalent_dynamic("needle_roller", 800, 100, 0, 1, 0) == 800
+    assert bearings.equivalent_static("thrust_roller", 0, 500, 0, 1) == 500
+    # 四类电缸用新类别轴承都能跑通
+    for cat in required:
+        model = bearings.models(cat)[0]["model"]
+        eng = Engine(make_project("inverted_prs", brg_category=cat, brg_model=model))
+        assert eng.results["brg_C"].value > 0, (cat, eng.results["brg_C"].error)
+
+
+def test_custom_bearing_mode():
+    """轴承国标/非标模式：国标型号只读由库决定，非标从自定义参数计算。"""
+    from app.core import bearings
+    from app.core.engine import Engine
+    # 国标模式：cr 来自库
+    p = make_project()
+    e = Engine(p)
+    assert p.params.get("brg_mode", "std") == "std"
+    cr_std = e.results["brg_C"].value
+    fields = bearings.bearing_fields_for(p.params, "brg")
+    assert abs(cr_std - fields["Cr"] / 1000) < 1e-6
+
+    # 非标模式：cr 来自自定义参数，改值即联动
+    p.params["brg_mode"] = "custom"
+    p.params["brg_custom_model"] = "MY-BRG"
+    p.params["brg_Cr"] = 30000.0
+    p.params["brg_C0r"] = 60000.0
+    p.params["brg_row_exp"] = 7 / 9
+    e.rebuild()
+    assert abs(e.results["brg_C"].value - 30.0) < 1e-6
+    assert e.results["brg_C"].error is None
+    # 自定义型号名进入步骤说明
+    assert "MY-BRG" in e.flow.sections[3].desc
+    p.params["brg_Cr"] = 50000.0
+    e.rebuild()
+    assert abs(e.results["brg_C"].value - 50.0) < 1e-6
+
+    # 游动端独立非标
+    p.params["brg_free_mode"] = "custom"
+    p.params["brg_free_Cr"] = 20000.0
+    e.rebuild()
+    assert abs(e.results["brgF_C"].value - 20.0) < 1e-6
+    # 全部步骤无错误
+    assert not [(k, r.error) for k, r in e.results.items() if r.error]
 
 
 if __name__ == "__main__":

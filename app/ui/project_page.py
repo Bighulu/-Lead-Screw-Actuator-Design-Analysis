@@ -143,6 +143,7 @@ class ProjectPage(QWidget):
     # ------------------------------------------------------------ 变更处理
     def _after_change(self):
         hide_popups(self)  # 参数变更即刻收起下拉/帮助弹窗
+        self.engine.normalize_shared_overrides()  # 共享字段统一数据源
         self.engine.rebuild()
         self.refresh()
         if self.engine.structure_signature() != self._sig and not self._rebuild_pending:
@@ -155,11 +156,35 @@ class ProjectPage(QWidget):
         self._after_change()
 
     def on_input_changed(self, step_id, key, mode, value):
+        from ..core.engine import shared_param_key
         okey = f"{step_id}.{key}"
-        if mode in ("ref", "reset"):
-            self.project.overrides.pop(okey, None)
+        # 找到该输入项的引用，判断是否为共享选型参数
+        ref = None
+        for sec in self.engine.flow.sections:
+            for st in sec.steps:
+                if st.id == step_id:
+                    for inp in st.inputs:
+                        if inp.key == key:
+                            ref = inp.ref
+                            break
+                    break
+            if ref:
+                break
+        shared = shared_param_key(ref) if ref else None
+        if shared:
+            if mode in ("ref", "reset"):
+                # 恢复联动：清掉该共享参数的手动标记（值仍来自 params）
+                self.project.overrides.pop(okey, None)
+            else:
+                # 共享字段：统一回写单一数据源（project.params），
+                # 所有引用该参数的步骤与选型栏自动同步，不产生局部 override。
+                self.project.params[shared] = float(value)
+                self.project.overrides.pop(okey, None)
         else:
-            self.project.overrides[okey] = {"mode": "manual", "value": value}
+            if mode in ("ref", "reset"):
+                self.project.overrides.pop(okey, None)
+            else:
+                self.project.overrides[okey] = {"mode": "manual", "value": value}
         self._after_change()
 
     def _on_decimals(self, idx):
@@ -184,27 +209,42 @@ class ProjectPage(QWidget):
 
     # ------------------------------------------------------------ 保存/导出
     def export_json(self):
-        import json
-        default_name = f"{self.project.name}_项目模板.json"
+        """导出项目模板：默认 docx 计算说明书（可回填导入），兼容旧版 JSON。"""
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-        path, _ = QFileDialog.getSaveFileName(
+        default_name = f"{self.project.code or self.project.name}设计计算说明书.docx"
+        path, selected = QFileDialog.getSaveFileName(
             self, "导出项目模板", os.path.join(desktop, default_name),
-            "项目模板 (*.json)")
+            "Word 项目模板 (*.docx);;旧版 JSON 模板 (*.json)")
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.project.to_dict(), f, ensure_ascii=False, indent=2)
+            if path.lower().endswith(".docx") or selected.startswith("Word"):
+                from ..export.docx_export import export_document
+                self.engine.rebuild()
+                export_document(self.project, self.engine, path)
+                msg = "项目模板（含公式与计算过程的 docx 说明书）已导出"
+            else:
+                import json
+                if not path.lower().endswith(".json"):
+                    path += ".json"
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(self.project.to_dict(), f, ensure_ascii=False, indent=2)
+                msg = "项目模板已导出"
+        except PermissionError:
+            QMessageBox.warning(self, "导出失败", "文件被占用，请先关闭已打开的同名 Word 文档后重试。")
+            return
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
-        QMessageBox.information(self, "导出成功",
-                                f"项目模板已导出：\n{path}\n可用“导入项目”恢复全部数值。")
+        QMessageBox.information(
+            self, "导出成功",
+            f"{msg}：\n{path}\n修改“设计选型参数”表中的数值后，"
+            "可用“导入项目”重新创建项目。")
 
     def import_project(self):
         from ..core.project import import_project as _import
         path, _ = QFileDialog.getOpenFileName(
-            self, "导入项目模板", os.path.expanduser("~"), "项目模板 (*.json)")
+            self, "导入项目模板", os.path.expanduser("~"), "项目模板 (*.docx *.json)")
         if not path:
             return
         try:

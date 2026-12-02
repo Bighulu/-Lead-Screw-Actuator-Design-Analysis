@@ -46,6 +46,12 @@ def fmt_val(x, sig: int = 5) -> str:
         return f"{ms}×10{sup_text(e)}"
     if dec is not None:
         r = round(x, dec)
+        # 小量（如导程换算后的 0.003 m）按小数位修约会变成 0，
+        # 此时改用有效数字显示，避免代入过程出现误导性的 "×0"。
+        if r == 0.0 and abs(x) > 0:
+            nd = max(sig - 1, 1)
+            s = f"{x:.{nd}g}"
+            return s
         if r == int(r):
             return str(int(r))
         return f"{r:.{dec}f}".rstrip("0").rstrip(".")

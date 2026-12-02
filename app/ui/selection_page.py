@@ -11,6 +11,22 @@ from PySide6.QtCore import Qt
 from .widgets import ParamRow, muted, chip
 from ..core.formulas import SCREW_TYPES, type_name, key_steps
 
+# 非标轴承字段归属：入口字段与其子字段收进同一个可折叠面板
+_CUSTOM_OWNER = {
+    "brg_custom_model": "brg", "brg_Cr": "brg", "brg_C0r": "brg",
+    "brg_d": "brg", "brg_D": "brg", "brg_B": "brg",
+    "brg_X0": "brg", "brg_Y0": "brg", "brg_e": "brg",
+    "brg_X": "brg", "brg_Y": "brg", "brg_angle": "brg",
+    "brg_life_exp": "brg", "brg_row_exp": "brg",
+    "brg_free_custom_model": "brg_free", "brg_free_Cr": "brg_free",
+    "brg_free_C0r": "brg_free", "brg_free_d": "brg_free",
+    "brg_free_D": "brg_free", "brg_free_B": "brg_free",
+    "brg_free_X0": "brg_free", "brg_free_Y0": "brg_free",
+    "brg_free_e": "brg_free", "brg_free_X": "brg_free",
+    "brg_free_Y": "brg_free", "brg_free_angle": "brg_free",
+    "brg_free_life_exp": "brg_free", "brg_free_row_exp": "brg_free",
+}
+
 
 class SelectionPage(QScrollArea):
     param_changed = Signal(str, object)
@@ -61,16 +77,28 @@ class SelectionPage(QScrollArea):
                             "点击圆形 i 徽标查看大白话解释与相关公式；双击数值框或点击自动结果可切换 科学计数 / 普通数字。"))
 
         self.rows = {}
+        custom_children = {"brg": [], "brg_free": []}
         for gname, pdefs in flow.param_groups:
             box = QGroupBox(gname)
             blay = QVBoxLayout(box)
             blay.setSpacing(2)
             for p in pdefs:
-                row = ParamRow(p, project, engine)
+                owner = _CUSTOM_OWNER.get(p.key)
+                row = ParamRow(p, project, engine,
+                               custom_rows=custom_children.get(owner) if owner else None)
                 row.changed.connect(self.param_changed)
-                blay.addWidget(row)
+                if p.key in ("brg_custom_model", "brg_free_custom_model"):
+                    blay.addWidget(row)
+                elif owner:
+                    custom_children[owner].append(row)
+                else:
+                    blay.addWidget(row)
                 self.rows[p.key] = row
             lay.addWidget(box)
+        # 非标入口字段排在子字段之前，构造完成后统一挂入面板
+        for key in ("brg_custom_model", "brg_free_custom_model"):
+            if key in self.rows:
+                self.rows[key].attach_custom_rows()
         lay.addStretch(1)
         self.setWidget(inner)
 

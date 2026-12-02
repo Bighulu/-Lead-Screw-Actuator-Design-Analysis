@@ -127,8 +127,122 @@ def list_projects() -> list[Project]:
     return out
 
 
+def import_project_docx(path: str) -> Project:
+    """从导出的 docx 说明书/模板导入项目。
+
+    文档属性中保存完整项目数据作为基础；正文「设计选型参数」表的值单元格
+    可直接修改，导入时按参数名回写覆盖，因此模板是可回填的双向载体。
+    """
+    import base64
+    from docx import Document
+    from .formulas import SCREW_TYPES, build_flow
+    from . import bearings, settings as _settings
+
+    doc = Document(path)
+    payload = ""
+    for para in doc.paragraphs:
+        text = para.text.strip()
+        if text.startswith("ACTUATOR_PROJECT_DATA:"):
+            payload = text
+            break
+    data = {}
+    if payload:
+        try:
+            data = json.loads(base64.b64decode(payload.split(":", 1)[1]).decode("utf-8"))
+        except Exception:
+            data = {}
+    if not data or "params" not in data or "meta" not in data:
+        raise ValueError("不是本软件导出的 docx 项目模板（缺少项目数据）。")
+    meta = dict(data.get("meta", {}))
+    params = dict(data.get("params", {}))
+    overrides = dict(data.get("overrides", {}))
+    st = meta.get("screw_type", "inverted_prs")
+    if st not in SCREW_TYPES:
+        raise ValueError("不是本软件导出的 docx 项目模板（缺少有效的电缸类型）。")
+    flow = build_flow(st, params)
+
+    label_map = {}
+    for _, pdefs in flow.param_groups:
+        for p in pdefs:
+            if p.computed:
+                continue
+            label_map[p.label] = p
+            label_map[p.label + (f"（{p.unit}）" if p.unit else "")] = p
+
+    sup_rev = {ch: dig for ch, dig in zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")}
+
+    def parse_value(p, text):
+        text = (text or "").strip()
+        if not text or text == "—":
+            return None
+        if p.kind == "choice":
+            for label, value in (p.choices or []):
+                if text == label or text == str(value):
+                    return value
+            if p.key in ("brg_category", "brg_free_category"):
+                for key, cat in bearings.categories().items():
+                    if text == cat.get("name"):
+                        return key
+            if p.key in ("brg_model", "brg_free_model"):
+                return text
+            return None
+        if p.kind == "text":
+            return text
+        # 单位为 10⁶r 时导出形如「1×10⁶r」，其中 10⁶ 属于单位而非数值倍率
+        pattern = (r"[-+]?\d+(?:\.\d+)?"
+                   if p.unit.startswith("10") else
+                   r"[-+]?\d+(?:\.\d+)?(?:[×x*]10[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]{1,4})?")
+        m = re.search(pattern, text)
+        if not m:
+            return None
+        s = m.group(0)
+        for ch, dig in sup_rev.items():
+            s = s.replace(ch, dig)
+        s = s.replace("×10", "e").replace("x10", "e").replace("*10", "e")
+        try:
+            v = float(s)
+        except ValueError:
+            return None
+        return int(v) if p.kind == "int" else v
+
+    # export_document 的第一张表就是「设计选型参数」表
+    for table in doc.tables[:1]:
+        for row in table.rows:
+            cells = row.cells
+            if len(cells) < 3:
+                continue
+            label = cells[1].text.strip()
+            p = label_map.get(label) or label_map.get(label.replace(" ", ""))
+            if p is None:
+                continue
+            parsed = parse_value(p, cells[2].text.strip())
+            if parsed is not None:
+                original = params.get(p.key)
+                # 表格按当前显示小数位格式化；差值仅为显示舍入时保留隐藏数据中的原始精度，
+                # 只有确实改动的数值才覆盖（避免 10/3 这类值往返后掉精度）。
+                tol = 0.5 * 10 ** (-_settings.decimals())
+                if (isinstance(original, (int, float)) and isinstance(parsed, (int, float))
+                        and abs(parsed - original) <= tol):
+                    continue
+                params[p.key] = parsed
+
+    meta["id"] = uuid.uuid4().hex[:12]
+    meta["name"] = meta.get("name") or "导入项目"
+    meta["created"] = meta["modified"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    proj = Project(meta, params, overrides)
+    for _, pdefs in flow.param_groups:
+        for p in pdefs:
+            if not p.computed and p.key not in proj.params:
+                proj.params[p.key] = p.default
+    proj.path = os.path.join(projects_dir(), f"{_safe_name(proj.name)}_{meta['id']}.json")
+    proj.save()
+    return proj
+
+
 def import_project(path: str) -> Project:
-    """按项目模板 JSON 导入：校验类型后以新 id 创建独立项目并带入全部数值。"""
+    """按项目模板导入（docx 说明书模板或旧版 JSON），以新 id 创建独立项目。"""
+    if path.lower().endswith(".docx"):
+        return import_project_docx(path)
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or "params" not in data:

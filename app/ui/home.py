@@ -102,7 +102,7 @@ class ProjectCard(QFrame):
         dup_btn.clicked.connect(lambda: self.duplicate_requested.emit(self.project))
         lay.addWidget(dup_btn)
         exp_btn = QPushButton("导出")
-        exp_btn.setToolTip("导出项目模板 JSON，可在其他电脑导入恢复全部数值")
+        exp_btn.setToolTip("导出 docx 项目模板（含公式与计算过程），修改参数表后可再导入")
         exp_btn.clicked.connect(lambda: self.export_requested.emit(self.project))
         lay.addWidget(exp_btn)
         del_btn = QPushButton("删除")
@@ -145,7 +145,7 @@ class HomePage(QWidget):
         self.dec_combo.currentIndexChanged.connect(self._on_decimals)
         head.addWidget(self.dec_combo, 0, Qt.AlignTop)
         imp_btn = QPushButton("导入项目")
-        imp_btn.setToolTip("按项目模板 JSON 导入，自动创建新项目并带入全部数值")
+        imp_btn.setToolTip("按 docx 说明书模板或旧版 JSON 导入，自动创建新项目并带入全部数值")
         imp_btn.clicked.connect(self.import_project)
         head.addWidget(imp_btn, 0, Qt.AlignTop)
         new_btn = QPushButton("＋ 新建项目")
@@ -192,25 +192,38 @@ class HomePage(QWidget):
         self.refresh()
 
     def _export(self, project):
-        default_name = f"{project.name}_项目模板.json"
+        default_name = f"{project.code or project.name}设计计算说明书.docx"
         desktop = os.path.join(os.path.expanduser("~"), "Desktop")
-        path, _ = QFileDialog.getSaveFileName(
+        path, selected = QFileDialog.getSaveFileName(
             self, "导出项目模板", os.path.join(desktop, default_name),
-            "项目模板 (*.json)")
+            "Word 项目模板 (*.docx);;旧版 JSON 模板 (*.json)")
         if not path:
             return
         try:
-            import json
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(project.to_dict(), f, ensure_ascii=False, indent=2)
+            if path.lower().endswith(".docx") or selected.startswith("Word"):
+                from ..core.engine import Engine
+                from ..export.docx_export import export_document
+                export_document(project, Engine(project), path)
+                msg = "docx 项目模板（含公式与计算过程）已导出"
+            else:
+                import json
+                if not path.lower().endswith(".json"):
+                    path += ".json"
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(project.to_dict(), f, ensure_ascii=False, indent=2)
+                msg = "项目模板已导出"
+        except PermissionError:
+            QMessageBox.warning(self, "导出失败", "文件被占用，请先关闭已打开的同名 Word 文档后重试。")
+            return
         except Exception as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
-        QMessageBox.information(self, "导出成功", f"项目模板已导出：\n{path}\n可在主页“导入项目”恢复。")
+        QMessageBox.information(self, "导出成功",
+                                f"{msg}：\n{path}\n修改参数表后可用“导入项目”恢复。")
 
     def import_project(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "导入项目模板", os.path.expanduser("~"), "项目模板 (*.json)")
+            self, "导入项目模板", os.path.expanduser("~"), "项目模板 (*.docx *.json)")
         if not path:
             return
         try:

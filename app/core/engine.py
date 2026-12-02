@@ -69,6 +69,11 @@ UNIT_GROUPS = {
         "label": "压强", "base": "MPa",
         "units": [("MPa", 1.0), ("kPa", 0.001), ("Pa", 1e-6)],
     },
+    # 寿命循环次数：内部基准始终为“次”，界面可按 10⁵/10⁶/10⁷ 次显示。
+    "cycle": {
+        "label": "寿命循环", "base": "次", "default_display": "10⁶次",
+        "units": [("次", 1.0), ("10⁵次", 1e5), ("10⁶次", 1e6), ("10⁷次", 1e7)],
+    },
 }
 
 
@@ -81,6 +86,7 @@ PARAM_UNIT_GROUP = {
     "M_rated": "torque", "M_max": "torque", "Mz": "torque",
     "J_rot_manual": "inertia", "J_motor": "inertia", "J_coupling": "inertia",
     "p_allow": "pressure", "sigma_allow": "pressure",
+    "N_target": "cycle",
 }
 
 
@@ -92,6 +98,35 @@ def convert_unit(value: float, group: str, from_unit: str, to_unit: str) -> floa
     """在单位组的两个单位间换算数值。"""
     units = dict(UNIT_GROUPS[group]["units"])
     return value * units[from_unit] / units[to_unit]
+
+
+# ---------------------------------------------------------------- 共享字段统一关联
+# 设计选型参数（p:xxx）在各计算步骤被重复引用，属于同一逻辑字段的多个视图。
+# 约定：p:xxx 类输入若被手动修改，统一回写到 project.params[xxx]（单一数据源），
+#       所有引用该参数的步骤自动读取同一值；overrides 仅保留给步骤派生值（s:/b:/d:）使用。
+# 别名：同一物理量可能在不同步骤用不同 key（如导程 Ps、效率 eta 的核心字段），
+#       这里登记 key→规范参数名，确保一处修改处处同步。
+SHARED_PARAM_ALIASES = {
+    "Ps": "Ps",        # 丝杠导程
+    "eta": "eta",      # 机械效率
+    "Mz": "Mz",        # 摩擦/空转转矩
+    "F_design": "F_design",  # 设计轴向力
+    "S": "S",          # 行程
+    "M_rated": "M_rated", "M_max": "M_max",
+    "d0": "d0", "d1": "d1", "K": "K", "Ca": "Ca", "C0a": "C0a",
+    "g": "g", "J_motor": "J_motor", "J_coupling": "J_coupling",
+    "Fr": "Fr", "Fa_free": "Fa_free",
+    "brg_count": "brg_count", "brg_free_count": "brg_free_count",
+    "S0": "S0", "S0_max": "S0_max",
+}
+
+
+def shared_param_key(ref: str) -> str | None:
+    """若引用是设计选型参数（p:xxx），返回其规范参数键；否则 None。"""
+    if not isinstance(ref, str) or not ref.startswith("p:"):
+        return None
+    key = ref[2:]
+    return SHARED_PARAM_ALIASES.get(key, key)
 
 
 # 参数符号映射：界面在参数名称后显示对应符号，与公式符号保持一致
@@ -113,6 +148,17 @@ PARAM_SYMBOLS = {
     "d1": "d₁", "support_mode": "μ/f", "L_install": "L跨距",
     "E": "E", "fs_stab": "fs", "beta": "β", "f": "f", "H": "H",
     "p_allow": "[p]", "sigma_allow": "[σ]",
+    # 轴承国标/非标模式
+    "brg_mode": "—", "brg_free_mode": "—",
+    "brg_custom_model": "—", "brg_free_custom_model": "—",
+    "brg_Cr": "Cr", "brg_C0r": "C₀r", "brg_d": "d", "brg_D": "D", "brg_B": "B",
+    "brg_X0": "X₀", "brg_Y0": "Y₀", "brg_e": "e", "brg_X": "X", "brg_Y": "Y",
+    "brg_angle": "β", "brg_life_exp": "ε", "brg_row_exp": "p",
+    "brg_free_Cr": "Cr游", "brg_free_C0r": "C₀r游",
+    "brg_free_d": "d游", "brg_free_D": "D游", "brg_free_B": "B游",
+    "brg_free_X0": "X₀游", "brg_free_Y0": "Y₀游", "brg_free_e": "e游",
+    "brg_free_X": "X游", "brg_free_Y": "Y游", "brg_free_angle": "β游",
+    "brg_free_life_exp": "ε游", "brg_free_row_exp": "p游",
 }
 
 
@@ -180,10 +226,13 @@ class InputDef:
     mode_value: str | None = None
     visible_when: dict | None = None
     symbol: str = ""
+    shared: bool = False  # 是否引用全局共享选型参数（一处修改处处同步）
 
     def __post_init__(self):
         if not self.symbol:
             self.symbol = INPUT_SYMBOLS.get(self.key, "")
+        if not self.shared and shared_param_key(self.ref) is not None:
+            self.shared = True
 
     def is_visible(self, params: dict) -> bool:
         if self.mode_group and self.mode_value is not None:
@@ -299,15 +348,9 @@ class Engine:
             r = self.results.get(name)
             return r.value if r else None
         if ns == "b":
-            fields = bearings.bearing_fields(
-                self.project.params.get("brg_category", "deep_groove"),
-                self.project.params.get("brg_model", ""))
-            return fields.get(name)
+            return bearings.bearing_fields_for(self.project.params, "brg").get(name)
         if ns == "bf":
-            fields = bearings.bearing_fields(
-                self.project.params.get("brg_free_category", "deep_groove"),
-                self.project.params.get("brg_free_model", ""))
-            return fields.get(name)
+            return bearings.bearing_fields_for(self.project.params, "brg_free").get(name)
         if ns == "d":
             return derived_values(self.project.params).get(name)
         if ns == "c":
@@ -342,10 +385,37 @@ class Engine:
 
     def input_state(self, step: StepDef, inp: InputDef):
         ov = self.project.overrides.get(f"{step.id}.{inp.key}")
+        key = shared_param_key(inp.ref)
+        if key is not None:
+            # 共享字段（导程/效率/设计力等）：单一数据源在 project.params，
+            # 计算区的手动修改由 on_input_changed 统一回写 params，
+            # 这里直接读 params，保证所有栏位显示/计算/保存完全一致。
+            return ("manual" if (ov and ov.get("mode") == "manual") else "ref"), \
+                   inp.ref, self.project.params.get(key, self.ref_value(inp.ref))
         if ov and ov.get("mode") == "manual":
             return "manual", inp.ref, ov.get("value")
         ref = (ov or {}).get("ref", inp.ref)
         return "ref", ref, self.ref_value(ref)
+
+    def normalize_shared_overrides(self):
+        """规范化共享字段：移除 p:xxx 类输入的手动 override。
+
+        共享字段的单一数据源是 project.params；计算区手动修改已回写 params，
+        override 若残留 manual 会造成"显示手动态但值和参数相同"的不一致。
+        返回被清理的数量（便于测试与日志）。
+        """
+        removed = 0
+        targets = []
+        for sec in self.flow.sections:
+            for st in sec.steps:
+                for inp in st.inputs:
+                    if shared_param_key(inp.ref) is not None:
+                        targets.append(f"{st.id}.{inp.key}")
+        for k in targets:
+            if k in self.project.overrides:
+                del self.project.overrides[k]
+                removed += 1
+        return removed
 
     # ------------------------------------------------------------ 主计算
     def recompute(self):

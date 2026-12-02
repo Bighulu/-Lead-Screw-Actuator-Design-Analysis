@@ -219,14 +219,34 @@ class ParamRow(QWidget):
     """
     changed = Signal(str, object)
 
-    def __init__(self, pdef, project, engine, parent=None):
+    def __init__(self, pdef, project, engine, parent=None, custom_rows=None):
         super().__init__(parent)
         self.pdef = pdef
         self.project = project
         self.engine = engine
         self._plain = False
         self._raw = None
-        lay = QHBoxLayout(self)
+        # 国标轴承型号行：下方挂一个可折叠的只读数据核对区。
+        # 非标型号行：下方挂一个可折叠的可编辑数据区（内含全部非标字段）。
+        # 仅这两类行改用外层纵向布局，其它参数行保持原来的单行横向布局不变。
+        self.is_bearing_model = pdef.key in ("brg_model", "brg_free_model")
+        self.is_custom_entry = pdef.key in ("brg_custom_model", "brg_free_custom_model")
+        self.custom_rows = custom_rows if custom_rows is not None else []
+        self.summary_label = None
+        self.detail_panel = None
+        self.detail_toggle = None
+        self.detail_state_key = None
+        self.detail_end = None
+        self._detail_labels = {}
+        if self.is_bearing_model or self.is_custom_entry:
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(0)
+            row_host = QWidget()
+            lay = QHBoxLayout(row_host)
+            outer.addWidget(row_host)
+        else:
+            lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 3, 8, 3)
         lay.setSpacing(8)
 
@@ -235,7 +255,11 @@ class ParamRow(QWidget):
         name_wrap.setSpacing(4)
         self.label = QLabel(pdef.label)
         self.label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.label.setToolTip(pdef.meaning)
+        from ..core.engine import shared_param_key
+        shared_hint = ("\n\n【全局共享字段】此参数被多个计算栏位共同引用，"
+                       "在此修改会自动同步到所有相关计算步骤。"
+                       if shared_param_key(f"p:{pdef.key}") else "")
+        self.label.setToolTip(pdef.meaning + shared_hint)
         name_wrap.addWidget(self.label)
         sym = pdef.symbol if pdef.symbol and pdef.symbol != "—" else ""
         # 与公式完全相同的字体机制：用 QSS property selector（symbol=true），
@@ -267,7 +291,8 @@ class ParamRow(QWidget):
         if self.unit_group:
             valid = [u for u, _ in UNIT_GROUPS[self.unit_group]["units"]]
             if self.current_unit not in valid:
-                self.current_unit = UNIT_GROUPS[self.unit_group]["base"]
+                self.current_unit = UNIT_GROUPS[self.unit_group].get(
+                    "default_display", UNIT_GROUPS[self.unit_group]["base"])
         else:
             self.current_unit = None
 
@@ -317,6 +342,12 @@ class ParamRow(QWidget):
                 self.unit_combo.setToolTip("切换显示单位；内部计算自动换算，不影响公式")
                 self.unit_combo.currentIndexChanged.connect(self._on_unit_change)
                 editor_wrap.addWidget(self.unit_combo)
+        if self.is_custom_entry:
+            # 收起时用只读摘要替代型号输入框；展开时恢复输入框
+            self.summary_label = QLabel("型号：—")
+            self.summary_label.setProperty("muted", True)
+            editor_wrap.addWidget(self.summary_label)
+            self.summary_label.setVisible(False)
         lay.addLayout(editor_wrap)
 
         # 单位：右对齐，位于输入框之后（支持切换时显示当前单位）
@@ -329,6 +360,44 @@ class ParamRow(QWidget):
             self.unit.hide()
         lay.addWidget(self.unit)
         lay.addWidget(help_button(self._help))
+        if self.is_bearing_model:
+            self.detail_end = "brg_free" if pdef.key == "brg_free_model" else "brg"
+            self.detail_state_key = f"_show_{self.detail_end}_detail"
+            self.detail_toggle = QPushButton("展开数据")
+            self.detail_toggle.setCheckable(True)
+            self.detail_toggle.setProperty("flat", True)
+            self.detail_toggle.setCursor(Qt.PointingHandCursor)
+            self.detail_toggle.setToolTip(
+                "展开/收起国标轴承库的只读参数，便于核对所选型号数据是否正确")
+            self.detail_toggle.toggled.connect(self._on_detail_toggled)
+            lay.addWidget(self.detail_toggle)
+            self.detail_panel = self._build_detail_panel()
+            outer.addWidget(self.detail_panel)
+            # 构造阶段只隐藏（安全）；显示状态由 refresh() 在挂到布局后统一应用，
+            # 避免未挂父控件时 setVisible(True) 弹出顶层窗口。
+            self.detail_panel.setVisible(False)
+        if self.is_custom_entry:
+            self.detail_end = "brg_free" if pdef.key == "brg_free_custom_model" else "brg"
+            self.detail_state_key = f"_show_{self.detail_end}_custom_detail"
+            self.detail_toggle = QPushButton("收起数据")
+            self.detail_toggle.setCheckable(True)
+            self.detail_toggle.setProperty("flat", True)
+            self.detail_toggle.setCursor(Qt.PointingHandCursor)
+            self.detail_toggle.setToolTip(
+                "展开/收起非标轴承的可编辑参数；收起后仅显示型号摘要")
+            self.detail_toggle.toggled.connect(self._on_detail_toggled)
+            lay.addWidget(self.detail_toggle)
+            self.detail_panel = QFrame()
+            self.detail_panel.setProperty("card", True)
+            pl = QVBoxLayout(self.detail_panel)
+            pl.setContentsMargins(12, 10, 12, 10)
+            pl.setSpacing(2)
+            head = QLabel("非标轴承参数（可编辑，修改后自动参与计算）")
+            head.setProperty("muted", True)
+            pl.addWidget(head)
+            # 子行由 SelectionPage 构造完所有参数后统一挂入（入口字段排在子字段之前）
+            outer.addWidget(self.detail_panel)
+            self.detail_panel.setVisible(False)
         # 关键：构造阶段不调用 setVisible——此时本控件尚未加入父布局，
         # setVisible(True) 会让 Qt 把它当成独立顶层窗口弹出（打开项目时疯狂弹窗的根因）。
         # 显隐统一由 SelectionPage.refresh() 在控件挂到布局后调用 apply_visibility() 应用。
@@ -336,6 +405,119 @@ class ParamRow(QWidget):
     def _help(self):
         HelpDialog(self.pdef.label, self.pdef.meaning, self.pdef.unit,
                    param_formulas(self.engine, self.pdef.key), self).exec()
+
+    def attach_custom_rows(self):
+        """把非标字段子行挂入面板（构造结束后调用，入口字段排在子字段之前）。"""
+        if not self.is_custom_entry or self.detail_panel is None:
+            return
+        pl = self.detail_panel.layout()
+        for child in self.custom_rows:
+            pl.addWidget(child)
+
+    def _build_detail_panel(self):
+        """国标轴承库只读明细面板（固定在型号行下方，可折叠）。"""
+        panel = QFrame()
+        panel.setProperty("card", True)
+        vl = QVBoxLayout(panel)
+        vl.setContentsMargins(12, 10, 12, 10)
+        vl.setSpacing(6)
+        head = QLabel("国标轴承库数据 · 只读（切换型号/类别后自动更新）")
+        head.setProperty("muted", True)
+        vl.addWidget(head)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(4)
+        fields = [
+            ("类别", "", "category", ""),
+            ("型号", "", "model", ""),
+            ("内径", "d", "d", "mm"),
+            ("外径", "D", "D", "mm"),
+            ("宽度", "B", "B", "mm"),
+            ("额定动载荷", "Cr", "Cr", "N"),
+            ("额定静载荷", "C0r", "C0r", "N"),
+            ("判断系数", "e", "e", ""),
+            ("动载荷系数", "X", "X", ""),
+            ("动载荷系数", "Y", "Y", ""),
+            ("静载荷系数", "X0", "X0", ""),
+            ("静载荷系数", "Y0", "Y0", ""),
+            ("接触角", "α", "angle", "°"),
+            ("寿命指数", "ε", "life_exp", ""),
+            ("多联指数", "", "row_exp", ""),
+        ]
+        self._detail_labels = {}
+        for idx, (name, sym, key, unit) in enumerate(fields):
+            cell = QWidget()
+            h = QHBoxLayout(cell)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(4)
+            nlb = QLabel(name)
+            nlb.setProperty("muted", True)
+            slab = QLabel(sym)
+            slab.setProperty("symbol", True)
+            vlb = QLabel("—")
+            vlb.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            h.addWidget(nlb)
+            h.addWidget(slab)
+            h.addWidget(vlb, 1)
+            grid.addWidget(cell, idx // 3, idx % 3)
+            self._detail_labels[key] = (vlb, unit)
+        vl.addLayout(grid)
+        note = QLabel("数据直接取自国标轴承库，不可手动修改；如需自定义请切换为“非标型号”。")
+        note.setProperty("muted", True)
+        note.setWordWrap(True)
+        vl.addWidget(note)
+        return panel
+
+    def _fill_bearing_detail(self):
+        """从轴承库读取当前国标型号的生效字段，刷新只读明细。"""
+        if not self._detail_labels or not self.detail_end:
+            return
+        end = self.detail_end
+        fields = bearings.bearing_fields_for(self.project.params, end)
+        cat_key = self.project.params.get(f"{end}_category", "deep_groove")
+        cat = bearings.categories().get(cat_key, {})
+        cat_name = cat.get("name", cat_key)
+        if cat.get("standard"):
+            cat_name += f"（{cat['standard']}）"
+        fields["category"] = cat_name
+        fields["model"] = self.project.params.get(f"{end}_model", "") or "—"
+
+        def _num(v):
+            if isinstance(v, (int, float)):
+                return f"{v:g}"
+            return str(v) if v not in (None, "") else "—"
+
+        for key, (lb, unit) in self._detail_labels.items():
+            v = fields.get(key)
+            if key in ("Cr", "C0r") and isinstance(v, (int, float)):
+                text = f"{v / 1000:g} kN（{v:g} N）"
+            elif key == "life_exp" and isinstance(v, (int, float)):
+                text = ("3（球）" if abs(v - 3) < 1e-6 else
+                        "10/3（滚子）" if abs(v - 10 / 3) < 1e-3 else _num(v))
+            elif key == "row_exp" and isinstance(v, (int, float)):
+                text = ("0.7（球）" if abs(v - 0.7) < 1e-6 else
+                        "7/9（滚子）" if abs(v - 7 / 9) < 1e-3 else _num(v))
+            else:
+                text = _num(v)
+                if unit and text != "—":
+                    text += f" {unit}"
+            lb.setText(text)
+
+    def _on_detail_toggled(self, checked):
+        if self.detail_panel is not None:
+            self.detail_panel.setVisible(checked)
+            self.detail_toggle.setText("收起数据" if checked else "展开数据")
+            if checked and self.is_bearing_model:
+                self._fill_bearing_detail()
+            if self.is_custom_entry and self.editor is not None and self.summary_label is not None:
+                self.editor.setVisible(checked)
+                self.summary_label.setVisible(not checked)
+                if not checked:
+                    self.summary_label.setText(
+                        f"型号：{self.project.params.get(self.pdef.key, '') or '—'}")
+        if self.detail_state_key:
+            # 走统一的选型参数变更通道：状态写入项目文件，切换/重建后仍保持
+            self.changed.emit(self.detail_state_key, bool(checked))
 
     def _render_formula(self):
         """在名称与输入框之间显示该参数对应的计算公式（仅创建后展示）。"""
@@ -443,12 +625,22 @@ class ParamRow(QWidget):
             self.editor.blockSignals(True)
             self._fill_choices()
             self.editor.blockSignals(False)
+            if self.detail_panel is not None:
+                show = bool(self.project.params.get(self.detail_state_key, False))
+                self.detail_toggle.blockSignals(True)
+                self.detail_toggle.setChecked(show)
+                self.detail_toggle.setText("收起数据" if show else "展开数据")
+                self.detail_toggle.blockSignals(False)
+                self._fill_bearing_detail()
+                self.detail_panel.setVisible(show)
             return
         if self.editor is None:
             return
         # 单位选择同步（可能被导入项目改变）
         if self.unit_group and self.unit_combo:
-            saved_unit = self.project.params.get(self.unit_key, UNIT_GROUPS[self.unit_group]["base"])
+            saved_unit = self.project.params.get(
+                self.unit_key,
+                UNIT_GROUPS[self.unit_group].get("default_display", UNIT_GROUPS[self.unit_group]["base"]))
             if saved_unit != self.current_unit:
                 self.current_unit = saved_unit
                 idx = self.unit_combo.findData(saved_unit)
@@ -470,6 +662,18 @@ class ParamRow(QWidget):
         else:
             self.editor.setValue(self._to_current(float(cur or 0)))
         self.editor.blockSignals(False)
+        if self.is_custom_entry and self.detail_panel is not None:
+            # 默认展开便于填写；收起状态随项目保存，重开后保持一致
+            show = bool(self.project.params.get(self.detail_state_key, True))
+            self.detail_toggle.blockSignals(True)
+            self.detail_toggle.setChecked(show)
+            self.detail_toggle.setText("收起数据" if show else "展开数据")
+            self.detail_toggle.blockSignals(False)
+            self.detail_panel.setVisible(show)
+            self.editor.setVisible(show)
+            self.summary_label.setVisible(not show)
+            self.summary_label.setText(
+                f"型号：{self.project.params.get(self.pdef.key, '') or '—'}")
 
 
 class InputRow(QWidget):
@@ -517,10 +721,17 @@ class InputRow(QWidget):
         self.source = QComboBox()
         self.source.setMinimumWidth(200)
         self.source.addItem(f"引用：{engine.ref_label(inp.ref)}", "ref")
-        self.source.addItem("手动输入", "manual")
+        if inp.shared:
+            # 共享字段：数值框修改即回写全局参数，所有栏位同步
+            self.source.addItem("手动输入（同步全部栏位）", "manual")
+            self.source.setToolTip("此为全局共享字段（导程/效率/设计力等）。"
+                                   "在此修改会同步到设计选型参数栏及所有引用位置；"
+                                   "选回“引用”恢复默认值来源。")
+        else:
+            self.source.addItem("手动输入", "manual")
+            self.source.setToolTip("默认联动引用；直接在左侧数值框修改即自动转为手动输入；"
+                                   "选回“引用”即恢复联动。")
         self.source.currentIndexChanged.connect(self._on_source)
-        self.source.setToolTip("默认联动引用；直接在左侧数值框修改即自动转为手动输入；"
-                               "选回“引用”即恢复联动。")
         lay.addWidget(self.source, 1)
 
         if inp.conv_note:
