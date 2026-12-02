@@ -284,6 +284,41 @@ def test_project_load_keeps_manual_inertia():
             os.remove(path)
 
 
+def test_input_symbols_mapping():
+    """计算步骤输入项符号映射：希腊字母与下标写法与公式一致。"""
+    class FakeQApp:
+        pass
+    from app.core.engine import INPUT_SYMBOLS, InputDef
+    assert INPUT_SYMBOLS["eta"] == "η"
+    assert INPUT_SYMBOLS["rho"] == "ρ"
+    assert INPUT_SYMBOLS["alpha"] == "α"
+    # InputDef 自动按 key 填充 symbol
+    d = InputDef("eta", "机械效率", "%", "p:eta")
+    assert d.symbol == "η"
+    d2 = InputDef("eta", "机械效率", "%", "p:eta", symbol="自定义")
+    assert d2.symbol == "自定义"
+
+
+def test_calculator_evaluate():
+    """科学计算器求值：四则/函数/常量/幂，与标准库一致。"""
+    import math
+    from app.ui.calculator import CalculatorDialog
+    c = CalculatorDialog.__new__(CalculatorDialog)  # 不构造 QWidget，仅用静态方法求值
+    cases = [
+        ("(1.27-0.25)*2*pi*0.8/0.003", (1.27 - 0.25) * 2 * math.pi * 0.8 / 0.003),
+        ("sqrt(2)", math.sqrt(2)),
+        ("log(1000)", 3.0),
+        ("ln(e)", 1.0),
+        ("2^10", 1024.0),
+    ]
+    for expr, exp in cases:
+        val, err = c.evaluate(expr)
+        assert err is None, (expr, err)
+        assert abs(val - exp) <= 1e-6 * max(abs(exp), 1), (expr, val, exp)
+    val, err = c.evaluate("1/0")
+    assert err == "除数为零"
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
