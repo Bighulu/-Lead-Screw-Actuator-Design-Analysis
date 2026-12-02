@@ -38,3 +38,12 @@ class CalcPage(QScrollArea):
     def refresh(self, engine):
         for card in self.cards:
             card.refresh(engine)
+            key = card.step.hide_when_zero
+            if not key:
+                continue
+            value = engine.project.params.get(key, 0)
+            try:
+                visible = float(value or 0) != 0
+            except (TypeError, ValueError):
+                visible = False
+            card.setVisible(visible)
