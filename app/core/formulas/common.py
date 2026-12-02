@@ -1,0 +1,574 @@
+﻿# -*- coding: utf-8 -*-
+"""共用计算步骤构建器。
+
+反向式/正向式行星滚柱丝杠共用推力/寿命/静强度/轴承/加速度公式族；
+滚珠丝杠、梯形丝杠在此基础上按各自传动特性扩展独立流程。
+轴承校核分固定端 / 游动端两组，各自独立选择类别与型号。
+"""
+from __future__ import annotations
+
+import math
+
+from ..formula import R, S, N, O, F, P, Sup
+from ..engine import ParamDef, InputDef, StepDef, SectionDef
+from .. import bearings
+
+PI = math.pi
+
+
+# ================================================================ 选型参数
+def base_param_groups(screw_params: list, extra_groups: list | None = None,
+                      eta_default=80.0) -> list:
+    mech = [
+        ParamDef("F_design", "额定推力（设计推力）", "N", 1000.0,
+                 "电缸需要输出的额定直线推力，是寿命与加速度计算的负载依据。"),
+        ParamDef("S", "行程", "mm", 100.0, "电缸单程直线行程；寿命换算按往返 2S 计。"),
+        ParamDef("v", "运行速度", "mm/s", 100.0, "电缸额定直线运行速度。"),
+        ParamDef("N_target", "目标寿命（往复一次计一次）", "次", 1e6,
+                 "设计要求的往返循环次数：滑台往复一次计为一次。用于寿命校核判定。"),
+        ParamDef("a_rated", "额定直线加速度", "m/s²", 0.0,
+                 "由加速度估算自动回填。", computed=True),
+        ParamDef("a_max", "最大直线加速度", "m/s²", 0.0,
+                 "由加速度估算自动回填。", computed=True),
+        ParamDef("life_actual", "标准寿命（往复一次计一次）", "次", 0.0,
+                 "电缸标准寿命 = 丝杠副寿命与两端轴承寿命换算循环次数中的最小值；往复一次计一次。自动回填。",
+                 computed=True),
+    ]
+    motor = [
+        ParamDef("U", "额定电压", "", "AC220V", "电机额定供电电压。", kind="text"),
+        ParamDef("Pmotor", "额定输出功率", "W", 400.0, "电机额定输出功率。"),
+        ParamDef("n_rated", "额定转速", "rpm", 3000.0, "电机额定转速。"),
+        ParamDef("n_max", "最高转速", "rpm", 5000.0, "电机允许最高转速。"),
+        ParamDef("M_rated", "额定转矩", "N·m", 1.27,
+                 "电机额定输出转矩，可按 M≈9550×P(kW)/n 估算后填写。"),
+        ParamDef("M_max", "最大转矩", "N·m", 3.81, "电机峰值转矩，用于极限推力与最大加速度。"),
+    ]
+    brg = [
+        ParamDef("brg_category", "固定端轴承类别", "", "deep_groove",
+                 "切换类别后，当量载荷公式、寿命指数自动切换。", kind="choice",
+                 choices=[(v["name"], k) for k, v in bearings.categories().items()]),
+        ParamDef("brg_model", "固定端轴承型号", "", "6205",
+                 "国标尺寸系列常用型号，额定载荷自动引用（可在计算区手动覆盖）。", kind="choice"),
+        ParamDef("brg_count", "固定端联数 i", "", 1,
+                 "成对/多联安装数量，额定动载荷按 i^0.7（球）或 i^(7/9)（滚子）修正。", kind="int"),
+        ParamDef("brg_free_category", "游动端轴承类别", "", "deep_groove",
+                 "游动端可与固定端选择不同类别，公式与寿命指数独立切换。", kind="choice",
+                 choices=[(v["name"], k) for k, v in bearings.categories().items()]),
+        ParamDef("brg_free_model", "游动端轴承型号", "", "6205",
+                 "游动端主要承受径向力；额定载荷自动引用（可在计算区手动覆盖）。", kind="choice"),
+        ParamDef("brg_free_count", "游动端联数 i", "", 1,
+                 "游动端成对/多联安装数量。", kind="int"),
+        ParamDef("journal", "固定端轴颈直径", "mm", 25.0, "用于轴承内径匹配参考。"),
+        ParamDef("K", "载荷系数", "", 1.2, "平稳运行、轻微冲击载荷取 1.2。"),
+        ParamDef("S0", "静强度安全系数（常规）", "", 2.0, "常规载荷下轴承静强度安全系数。"),
+        ParamDef("S0_max", "静强度安全系数（极限）", "", 1.5, "极限载荷下静强度安全系数。"),
+        ParamDef("Fr", "轴承径向载荷", "N", 0.0, "电缸主要受轴向力时取 0。"),
+        ParamDef("Fa_free", "游动端轴向载荷", "N", 0.0,
+                 "游动端通常不承担轴向力（轴向力由固定端承担），取 0；如有请手动填写。"),
+    ]
+    inertia = [
+        ParamDef("round_mode", "中间值修约方式", "", "doc",
+                 "工程修约：转矩保留2位小数、惯量3位有效数字、寿命4位有效数字后再代入下一步；"
+                 "全精度模式：中间值不舍入。", kind="choice",
+                 choices=[("工程修约（推荐）", "doc"), ("全精度", "full")]),
+        ParamDef("g", "重力加速度 g（手动填写）", "m/s²", 9.8,
+                 "需手动填写：一般取 9.8 或 9.81，按当地重力加速度填写。"),
+        ParamDef("J_mode", "转动惯量获取方式", "", "formula",
+                 "公式计算（实心/空心圆柱 + 转子 + 联轴器，默认）或手动输入实测值（如 CAD 质量属性）。",
+                 kind="choice",
+                 choices=[("公式计算", "formula"), ("手动输入实测值", "manual")]),
+        ParamDef("J_rot_manual", "转动惯量（手动实测）", "kg·mm²", 0.0,
+                 "手动模式使用：实测转动惯量（如 CAD 质量属性-惯性张量-Lxx），单位 kg·mm²。",
+                 mode_group="J_mode", mode_value="manual"),
+        ParamDef("J_formula_type", "惯量公式类型", "", "solid",
+                 "公式计算时选择：实心圆柱 ρπLd⁴/32；空心圆柱 ρπL(d⁴-d内⁴)/32。", kind="choice",
+                 choices=[("实心圆柱", "solid"), ("空心圆柱", "hollow")],
+                 mode_group="J_mode", mode_value="formula"),
+        ParamDef("rho", "丝杠材料密度", "kg/m³", 7850.0, "轴承钢/合金钢密度。",
+                 mode_group="J_mode", mode_value="formula"),
+        ParamDef("L_screw", "丝杠旋转部分长度", "mm", 200.0, "公式计算惯量时的丝杠长度。",
+                 mode_group="J_mode", mode_value="formula"),
+        ParamDef("d_inner", "丝杠内径（空心）", "mm", 0.0, "空心丝杠内径；实心填 0。",
+                 visible_when={"J_formula_type": ("hollow",)},
+                 mode_group="J_mode", mode_value="formula"),
+        ParamDef("J_motor", "电机转子惯量", "kg·mm²", 0.0, "查电机样册，公式计算时叠加。",
+                 mode_group="J_mode", mode_value="formula"),
+        ParamDef("J_coupling", "联轴器惯量", "kg·mm²", 0.0, "查联轴器样册，公式计算时叠加。",
+                 mode_group="J_mode", mode_value="formula"),
+    ]
+    groups = [("机械参数", mech), ("丝杆副参数", screw_params),
+              ("电机电气参数", motor), ("轴承配置", brg)]
+    if extra_groups:
+        groups.extend(extra_groups)
+    groups.append(("惯量与常数", inertia))
+    return groups
+
+
+def prs_screw_params(eta_default=80.0) -> list:
+    return [
+        ParamDef("d0", "丝杆中径", "mm", 16.0, "行星滚柱丝杠副公称中径。"),
+        ParamDef("Ps", "丝杆导程", "mm", 5.0, "丝杠每转直线位移。"),
+        ParamDef("Ca", "丝杠副额定动载荷", "kN", 20.0, "基本额定动载荷（10⁶r 寿命基准）。"),
+        ParamDef("C0a", "丝杠副额定静载荷", "kN", 40.0, "基本额定静载荷，用于静强度校核。"),
+        ParamDef("eta", "机械效率", "%", eta_default, "丝杠副传动效率，按结构型式与厂家样册填写。"),
+        ParamDef("Mz", "摩擦转矩", "N·m", 0.1, "丝杠副空载摩擦转矩。"),
+        ParamDef("gap", "轴向间隙（可调整）", "mm", 0.02, "反向间隙，影响定位精度。"),
+        ParamDef("Lscrew_rated", "额定寿命基准", "10⁶r", 1.0, "额定动载荷对应 10⁶ 转。"),
+    ]
+
+
+# ================================================================ 推力
+def thrust_section(num="2.1", eta_ref="p:eta", eta_conv=0.01, eta_unit="%") -> SectionDef:
+    step = StepDef(
+        id="thrust", title="电缸额定推力",
+        desc="由电机额定输出转矩、丝杠导程、机械效率、摩擦转矩，计算电缸额定推力。",
+        inputs=[
+            InputDef("M_rated", "电机额定转矩", "N·m", "p:M_rated", "电机额定输出转矩。"),
+            InputDef("Mz", "摩擦转矩", "N·m", "p:Mz", "丝杠副摩擦转矩。"),
+            InputDef("eta", "机械效率", eta_unit, eta_ref, "传动效率（代入公式时化为小数）。",
+                     conv=eta_conv, conv_note="%" if eta_unit == "%" else ""),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "导程，代入公式化为 m。",
+                     conv=0.001, conv_note="mm→m"),
+        ],
+        out_sym=S("F", "额定"), out_unit="N",
+        formula=F(R(P(R(S("M", "额定", key="M_rated"), O("−"), S("M", "z", key="Mz"))),
+                    O("×"), N("2π"), O("×"), S("η", key="eta")),
+                  S("P", "s", key="Ps")),
+        calc=lambda v, e: (v["M_rated"] - v["Mz"]) * 2 * PI * v["eta"] / v["Ps"],
+        note="电机转矩扣除摩擦后经丝杠副转换为直线推力：F = (M_额定−M_z)·2πη/Ps。",
+        check=lambda val, v, e: (
+            val >= e.project.params.get("F_design", 0),
+            f"{'满足' if val >= e.project.params.get('F_design', 0) else '不满足'}设计推力要求："
+            f"F_额定 = {val:.4g} N {'≥' if val >= e.project.params.get('F_design', 0) else '<'} "
+            f"F_设计 = {e.project.params.get('F_design', 0):.4g} N"),
+    )
+    return SectionDef("thrust", "电缸推力校核",
+                      "电机额定输出转矩，丝杠导程，机械效率，摩擦转矩，计算电缸额定推力。", [step])
+
+
+# ================================================================ 寿命
+def life_section(num="2.2") -> SectionDef:
+    life = StepDef(
+        id="life_screw", title="丝杠副寿命 L10",
+        desc="使用丝杆副基本额定动载荷校核电缸寿命。考虑加载时电缸平稳运行、轻微冲击载荷，取载荷系数 K。",
+        inputs=[
+            InputDef("Ca", "丝杠副额定动载荷", "kN", "p:Ca", "基本额定动载荷。"),
+            InputDef("K", "载荷系数", "", "p:K", "轻微冲击取 1.2。"),
+            InputDef("Favg", "平均负载", "N", "p:F_design",
+                     "电缸主要受轴向力、径向力忽略；平稳运行忽略传动件自重时，平均负载取设计推力。",
+                     conv=0.001, conv_note="N→kN"),
+        ],
+        out_sym=S("L", "10电缸"), out_unit="10⁶r",
+        formula=Sup(P(F(S("C", "a", key="Ca"),
+                        R(S("K", key="K"), S("F", "avg", key="Favg")))), "3"),
+        calc=lambda v, e: (v["Ca"] / (v["K"] * v["Favg"])) ** 3,
+        note="滚动丝杠副基本额定寿命 L10 = (C/(K·F_avg))³，单位 10⁶ 转。",
+    )
+    cycles = StepDef(
+        id="cycles_screw", title="丝杠寿命换算（次循环）",
+        desc="按导程与往返行程（2×行程）把丝杠副转数寿命换算为直线往返循环次数（往复一次计一次）。",
+        inputs=[
+            InputDef("L10", "丝杠副寿命", "10⁶r", "s:life_screw", "上一步计算的丝杠副 L10。"),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "每转直线位移。"),
+            InputDef("S", "行程", "mm", "p:S", "单程行程；往返一次运行距离 2S。"),
+        ],
+        out_sym=S("N", "丝杠寿命"), out_unit="次循环",
+        formula=F(R(S("L", "10电缸", key="L10"), O("×"), N("10⁶"), O("×"), S("P", "s", key="Ps")),
+                  R(N("2"), O("×"), S("S", key="S"))),
+        calc=lambda v, e: v["L10"] * 1e6 * v["Ps"] / (2 * v["S"]),
+        note="寿命(次) = L10×10⁶×导程/(2×行程)；往复一次计一次。",
+        check=lambda val, v, e: (
+            val >= e.project.params.get("N_target", 0),
+            f"{'满足' if val >= e.project.params.get('N_target', 0) else '不满足'}目标寿命："
+            f"{val:.4g} 次 {'≥' if val >= e.project.params.get('N_target', 0) else '<'} "
+            f"目标 {e.project.params.get('N_target', 0):.4g} 次"),
+    )
+    return SectionDef("life", "电缸寿命校核",
+                      "使用丝杆副基本额定动载荷校核电缸寿命，考虑载荷系数与平均负载。", [life, cycles])
+
+
+# ================================================================ 静强度
+def static_section(num="2.3", eta_ref="p:eta", eta_conv=0.01, eta_unit="%",
+                   limit_ref="p:C0a") -> SectionDef:
+    def _check(val, v, e):
+        lim = e.project.params.get(limit_ref.split(":", 1)[1]) if limit_ref else None
+        if lim is None:
+            return None, f"F_m = {val:.4g} kN，供后续强度与轴承极限校核使用。"
+        ok = val <= lim
+        return ok, (f"F_m = {val:.4g} kN {'≤' if ok else '>'} 额定静载荷 {lim:.4g} kN，"
+                    f"{'满足要求' if ok else '不满足要求'}")
+
+    step = StepDef(
+        id="static_screw", title="极限负载轴向力",
+        desc="丝杆在极限负载（电机最大转矩）下的轴向力，与额定静载荷比较。",
+        inputs=[
+            InputDef("M_max", "电机最大转矩", "N·m", "p:M_max", "电机峰值转矩。"),
+            InputDef("Mz", "摩擦转矩", "N·m", "p:Mz", "丝杠副摩擦转矩。"),
+            InputDef("eta", "机械效率", eta_unit, eta_ref, "传动效率。",
+                     conv=eta_conv, conv_note="%" if eta_unit == "%" else ""),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "导程，代入公式化为 m。",
+                     conv=0.001, conv_note="mm→m"),
+        ],
+        out_sym=S("F", "m"), out_unit="kN",
+        formula=F(R(P(R(S("M", "最大", key="M_max"), O("−"), S("M", "z", key="Mz"))),
+                    O("×"), N("2π"), O("×"), S("η", key="eta")),
+                  S("P", "s", key="Ps")),
+        calc=lambda v, e: (v["M_max"] - v["Mz"]) * 2 * PI * v["eta"] / v["Ps"] / 1000.0,
+        note="F_m = (M_最大−M_z)·2πη/Ps，结果化为 kN 与额定静载荷比较。",
+        check=_check,
+    )
+    return SectionDef("static", "丝杆静强度校核",
+                      "丝杆在极限负载下的轴向力，满足要求。", [step])
+
+
+# ================================================================ 轴承（固定端/游动端）
+def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
+               fa_ref: str, fa_val: float, end_name: str, params: dict,
+               with_max: bool) -> list:
+    """一端轴承的完整校核步骤：动载荷修正→当量动载荷→寿命→循环换算→静强度。"""
+    cat = bearings.categories().get(cat_key, {})
+    row_exp = cat.get("row_exp", 0.7)
+    life_exp = cat.get("life_exp", 3.0)
+    row_txt = "0.7" if abs(row_exp - 0.7) < 1e-6 else "7/9"
+    exp_txt = "3" if abs(life_exp - 3) < 1e-6 else "10/3"
+    Fr = params.get("Fr", 0.0)
+
+    steps = [StepDef(
+        id=prefix + "C", title=f"{end_name}额定动载荷修正",
+        desc=f"{end_name}选用 {model}（{cat.get('name', '')}），按安装联数修正额定动载荷。",
+        inputs=[
+            InputDef("i", "安装联数", "", count_ref, "成对/多联安装数量。"),
+            InputDef("C1", "单套额定动载荷", "N", ns + ":Cr", "轴承样册基本额定动载荷，可手动覆盖。",
+                     conv=0.001, conv_note="N→kN"),
+        ],
+        out_sym=S("C", "轴承"), out_unit="kN",
+        formula=R(Sup(S("i", key="i"), row_txt), O("×"), S("C", "单", key="C1")),
+        calc=lambda v, e: v["i"] ** row_exp * v["C1"],
+        note=f"多联修正：球轴承 i^0.7、滚子轴承 i^(7/9)，当前类别取 i^{row_txt}。",
+    )]
+
+    # ---- 当量动载荷（按类别自动切换公式）
+    if cat_key == "thrust":
+        p_inputs = [InputDef("Fa", "轴向载荷", "N", fa_ref, "推力轴承仅承受轴向载荷。")]
+        p_formula = S("F", "a", key="Fa")
+        p_calc = lambda v, e: v["Fa"]
+        p_note = "推力球轴承：P = Fa，不允许径向载荷（不宜作游动端）。"
+    elif Fr <= 1e-9 and cat_key == "deep_groove":
+        p_inputs = [InputDef("Fa", "轴向载荷", "N", fa_ref,
+                             "径向力忽略时深沟球轴承当量动载荷取轴向力。")]
+        p_formula = S("F", "a", key="Fa")
+        p_calc = lambda v, e: v["Fa"]
+        p_note = "深沟球轴承纯轴向（Fr≈0）：P = Fa。"
+    else:
+        ratio = (fa_val / Fr) if Fr > 1e-9 else float("inf")
+        e_val = bearings.bearing_fields(cat_key, model).get("e", 0.26)
+        if Fr > 1e-9 and ratio <= e_val:
+            p_inputs = [InputDef("Fr", "径向载荷", "N", "p:Fr", "Fa/Fr ≤ e，P = Fr。")]
+            p_formula = S("F", "r", key="Fr")
+            p_calc = lambda v, e: v["Fr"]
+            p_note = cat.get("dynamic_note", "")
+        elif Fr <= 1e-9:
+            p_inputs = [
+                InputDef("Y", "动载荷系数 Y", "", ns + ":Y", "按轴承类型/接触角查表，可手动覆盖。"),
+                InputDef("Fa", "轴向载荷", "N", fa_ref, "纯轴向时 X·Fr 项为 0。"),
+            ]
+            p_formula = R(S("Y", key="Y"), S("F", "a", key="Fa"))
+            p_calc = lambda v, e: v["Y"] * v["Fa"]
+            p_note = cat.get("dynamic_note", "") + " 当前 Fr≈0，退化为 P = Y·Fa。"
+        else:
+            xcoef = 0.4 if cat_key == "tapered" else None
+            p_inputs = [
+                InputDef("Fr", "径向载荷", "N", "p:Fr", "径向载荷。"),
+                InputDef("Fa", "轴向载荷", "N", fa_ref, "轴向载荷。"),
+                InputDef("Y", "动载荷系数 Y", "", ns + ":Y", "按轴承类型查表，可手动覆盖。"),
+            ]
+            if xcoef is None:
+                p_inputs.insert(0, InputDef("X", "动载荷系数 X", "", ns + ":X",
+                                            "按接触角查表，可手动覆盖。"))
+                p_formula = R(S("X", key="X"), S("F", "r", key="Fr"), O("+"),
+                              S("Y", key="Y"), S("F", "a", key="Fa"))
+                p_calc = lambda v, e: v["X"] * v["Fr"] + v["Y"] * v["Fa"]
+            else:
+                p_formula = R(N("0.4"), S("F", "r", key="Fr"), O("+"),
+                              S("Y", key="Y"), S("F", "a", key="Fa"))
+                p_calc = lambda v, e: 0.4 * v["Fr"] + v["Y"] * v["Fa"]
+            p_note = cat.get("dynamic_note", "")
+    steps.append(StepDef(
+        id=prefix + "P", title=f"{end_name}当量动载荷 P",
+        desc="按所选轴承类别自动切换当量动载荷公式。",
+        inputs=p_inputs, out_sym=S("P", "轴承"), out_unit="N",
+        formula=p_formula, calc=p_calc, note=p_note,
+    ))
+
+    steps.append(StepDef(
+        id=prefix + "life", title=f"{end_name}轴承寿命 L10",
+        desc="按修正后的轴承额定动载荷与当量动载荷计算轴承寿命；当量载荷为 0 时本步不适用。",
+        inputs=[
+            InputDef("Cb", "轴承额定动载荷", "kN", "s:" + prefix + "C", "修正后的轴承动载荷。"),
+            InputDef("K", "载荷系数", "", "p:K", "轻微冲击取 1.2。"),
+            InputDef("P", "当量动载荷", "N", "s:" + prefix + "P", "上一步当量动载荷。",
+                     conv=0.001, conv_note="N→kN"),
+        ],
+        out_sym=S("L", "10轴承"), out_unit="10⁶r",
+        formula=Sup(P(F(S("C", "轴承", key="Cb"),
+                        R(S("K", key="K"), S("P", key="P")))), exp_txt),
+        calc=lambda v, e: (None if v["P"] <= 1e-12 or v["Cb"] <= 1e-12
+                           else (v["Cb"] / (v["K"] * v["P"])) ** life_exp),
+        note=f"寿命指数：球轴承 3、滚子轴承 10/3，当前类别取 {exp_txt}。",
+    ))
+    steps.append(StepDef(
+        id=prefix + "cycles", title=f"{end_name}轴承寿命换算（次循环）",
+        desc="按导程与往返行程把该端轴承转数寿命换算为直线往返循环次数（往复一次计一次）。",
+        inputs=[
+            InputDef("L10", "轴承寿命", "10⁶r", "s:" + prefix + "life", "轴承 L10。"),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "每转直线位移。"),
+            InputDef("S", "行程", "mm", "p:S", "单程行程；往返一次 2S。"),
+        ],
+        out_sym=S("N", f"{end_name}轴承寿命"), out_unit="次循环",
+        formula=F(R(S("L", "10轴承", key="L10"), O("×"), N("10⁶"), O("×"), S("P", "s", key="Ps")),
+                  R(N("2"), O("×"), S("S", key="S"))),
+        calc=lambda v, e: (None if e.results.get(prefix + "life") is None
+                           or e.results[prefix + "life"].value is None
+                           else v["L10"] * 1e6 * v["Ps"] / (2 * v["S"])),
+        note="电缸标准寿命取丝杠副与两端轴承寿命换算循环次数中的最小值。",
+        check=lambda val, v, e: (
+            val >= e.project.params.get("N_target", 0),
+            f"{'满足' if val >= e.project.params.get('N_target', 0) else '不满足'}目标寿命 "
+            f"{e.project.params.get('N_target', 0):.4g} 次"),
+    ))
+
+    # ---- 静强度（常规 / 极限）
+    def static_inputs(fa_ref_, s0_ref, fa_conv=1.0, fa_note=""):
+        if cat_key == "thrust":
+            return [InputDef("Fa", "轴向载荷", "N", fa_ref_, "推力轴承 P0 = Fa。",
+                             conv=fa_conv, conv_note=fa_note),
+                    InputDef("C0", "额定静载荷", "N", ns + ":C0r", "轴承样册 C0r，可手动覆盖。"),
+                    InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。")]
+        return [
+            InputDef("X0", "静载荷系数 X0", "", ns + ":X0", "深沟球 0.6；角接触/圆锥 0.5，可手动覆盖。"),
+            InputDef("Y0", "静载荷系数 Y0", "", ns + ":Y0", "深沟球 0.5；角接触 15° 0.46、25° 0.38，可手动覆盖。"),
+            InputDef("Fr", "径向载荷", "N", "p:Fr", "电缸径向力忽略时取 0。"),
+            InputDef("Fa", "轴向载荷", "N", fa_ref_, "常规取设计推力，极限取 F_m。",
+                     conv=fa_conv, conv_note=fa_note),
+            InputDef("C0", "额定静载荷", "N", ns + ":C0r", "轴承样册 C0r，可手动覆盖。"),
+            InputDef("S0", "静强度安全系数", "", s0_ref, "常规 2 / 极限 1.5。"),
+        ]
+
+    if cat_key == "thrust":
+        s_formula = S("F", "a", key="Fa")
+        s_calc = lambda v, e: v["Fa"]
+    else:
+        s_formula = R(S("X", "0", key="X0"), S("F", "r", key="Fr"), O("+"),
+                      S("Y", "0", key="Y0"), S("F", "a", key="Fa"))
+        s_calc = lambda v, e: max(v["X0"] * v["Fr"] + v["Y0"] * v["Fa"], v["Fr"])
+
+    def s_check(val, v, e):
+        limit = v["C0"] / v["S0"]
+        ok = val <= limit
+        return ok, (f"P0 = {val:.4g} N {'≤' if ok else '>'} C0/S0 = "
+                    f"{v['C0']:.4g}/{v['S0']:.4g} = {limit:.4g} N，{'满足' if ok else '不满足'}静强度要求")
+
+    steps.append(StepDef(
+        id=prefix + "static", title=f"{end_name}静强度校核（常规载荷）",
+        desc="参照所选轴承类型校核静强度，常规载荷取该端轴向载荷。",
+        inputs=static_inputs(fa_ref, "p:S0"),
+        out_sym=S("P", "0"), out_unit="N",
+        formula=s_formula, calc=s_calc,
+        note=cat.get("static_note", "") + " P0 = max(X0·Fr + Y0·Fa, Fr)。",
+        check=s_check,
+    ))
+    if with_max:
+        steps.append(StepDef(
+            id=prefix + "static_max", title=f"{end_name}静强度校核（极限载荷）",
+            desc="对于极限负载，轴向力取丝杆极限轴向力 F_m。",
+            inputs=static_inputs("s:static_screw", "p:S0_max", 1000.0, "kN→N"),
+            out_sym=S("P", "0max"), out_unit="N",
+            formula=s_formula, calc=s_calc,
+            note="极限载荷静强度校核，安全系数取 1.5。",
+            check=s_check,
+        ))
+    return steps
+
+
+def bearing_section(params: dict, num="2.4") -> SectionDef:
+    fix_cat = params.get("brg_category", "deep_groove")
+    free_cat = params.get("brg_free_category", "deep_groove")
+    fix_model = params.get("brg_model", "")
+    free_model = params.get("brg_free_model", "")
+    steps = _end_steps("brg_", "b", fix_cat, fix_model, "p:brg_count",
+                       "p:F_design", params.get("F_design", 0.0), "固定端", params, True)
+    steps += _end_steps("brgF_", "bf", free_cat, free_model, "p:brg_free_count",
+                        "p:Fa_free", params.get("Fa_free", 0.0), "游动端", params, False)
+    desc = (f"固定端轴颈 {params.get('journal', 25):g} mm，选用 {fix_model}"
+            f"（{bearings.category_name(fix_cat)}）；游动端选用 {free_model}"
+            f"（{bearings.category_name(free_cat)}）。两端类别独立选择、独立校核；"
+            "轴向力主要由固定端承担，游动端轴向载荷默认 0（可手动填写）。"
+            "样册系数均可在计算区切换手动输入覆盖。")
+    return SectionDef("bearing", "轴承选型计算", desc, steps)
+
+
+# ================================================================ 加速度
+def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
+                  eta_unit="%") -> SectionDef:
+    steps = []
+    steps.append(StepDef(
+        id="M_load", title="负载转矩",
+        desc="设计推力经丝杠副折算到电机轴的负载转矩，叠加摩擦转矩。",
+        inputs=[
+            InputDef("F", "设计推力", "N", "p:F_design", "电缸额定直线推力（设计推力）。"),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "代入公式化为 m。", conv=0.001, conv_note="mm→m"),
+            InputDef("eta", "机械效率", eta_unit, eta_ref, "传动效率。",
+                     conv=eta_conv, conv_note="%" if eta_unit == "%" else ""),
+            InputDef("Mz", "摩擦转矩", "N·m", "p:Mz", "丝杠副摩擦转矩。"),
+        ],
+        out_sym=S("M", "负载"), out_unit="N·m",
+        formula=R(F(R(S("F", "额定", key="F"), S("P", "s", key="Ps")),
+                    R(N("2π"), S("η", key="eta"))), O("+"), S("M", "z", key="Mz")),
+        calc=lambda v, e: v["F"] * v["Ps"] / (2 * PI * v["eta"]) + v["Mz"],
+        note="M_负载 = F·Ps/(2πη) + M_z。",
+    ))
+    steps.append(StepDef(
+        id="J_move", title="移动惯量",
+        desc="直线运动负载折算到电机轴的转动惯量，m = F/g。",
+        inputs=[
+            InputDef("F", "设计推力", "N", "p:F_design", "负载力，等效质量 m=F/g。"),
+            InputDef("g", "重力加速度", "m/s²", "p:g", "手动填写，一般 9.8 或 9.81。"),
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "代入公式化为 m。", conv=0.001, conv_note="mm→m"),
+        ],
+        out_sym=S("J", "移"), out_unit="kg·m²",
+        formula=R(F(S("F", "额定", key="F"), S("g", key="g")), O("×"),
+                  Sup(P(F(S("P", "s", key="Ps"), N("2π"))), "2")),
+        calc=lambda v, e: (v["F"] / v["g"]) * (v["Ps"] / (2 * PI)) ** 2,
+        note="J_移 = m(Ps/2π)² = (F/g)(Ps/2π)²。",
+    ))
+    if params.get("J_mode", "formula") == "manual":
+        steps.append(StepDef(
+            id="J_rot", title="转动惯量（手动实测值）",
+            desc="转动惯量取手动输入的实测值（如 CAD 质量属性-惯性张量-Lxx），换算单位后代入。",
+            inputs=[
+                InputDef("Jm", "转动惯量", "kg·mm²", "p:J_rot_manual",
+                         "实测转动惯量，单位 kg·mm²。", conv=1e-6, conv_note="kg·mm²→kg·m²"),
+            ],
+            out_sym=S("J", "转"), out_unit="kg·m²",
+            formula=S("J", "输入", key="Jm"),
+            calc=lambda v, e: v["Jm"],
+            note="单位换算：1 kg·mm² = 10⁻⁶ kg·m²。如需公式计算请在选型参数切换“公式计算”。",
+        ))
+    else:
+        hollow = params.get("J_formula_type", "solid") == "hollow"
+        j_inputs = [
+            InputDef("rho", "材料密度", "kg/m³", "p:rho", "钢材约 7850 kg/m³。"),
+            InputDef("L", "丝杠长度", "mm", "p:L_screw", "旋转部分长度。", conv=0.001, conv_note="mm→m"),
+            InputDef("d", "丝杠直径", "mm", "p:d0", "丝杠中径/外径。", conv=0.001, conv_note="mm→m"),
+        ]
+        if hollow:
+            j_inputs.append(InputDef("di", "丝杠内径", "mm", "p:d_inner", "空心内径。",
+                                     conv=0.001, conv_note="mm→m"))
+        j_inputs += [
+            InputDef("Jmotor", "电机转子惯量", "kg·mm²", "p:J_motor", "查电机样册。",
+                     conv=1e-6, conv_note="kg·mm²→kg·m²"),
+            InputDef("Jcoup", "联轴器惯量", "kg·mm²", "p:J_coupling", "查联轴器样册。",
+                     conv=1e-6, conv_note="kg·mm²→kg·m²"),
+        ]
+        if hollow:
+            j_formula = R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
+                              P(R(Sup(S("d", key="d"), "4"), O("−"), Sup(S("d", "内", key="di"), "4")))),
+                          N("32")),
+                          O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
+            j_calc = lambda v, e: (v["rho"] * PI * v["L"] * (v["d"] ** 4 - v["di"] ** 4) / 32
+                                   + v["Jmotor"] + v["Jcoup"])
+            j_note = "空心圆柱绕轴线惯量 J = ρπL(d⁴−d内⁴)/32，另加电机转子与联轴器惯量。"
+        else:
+            j_formula = R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
+                              Sup(S("d", key="d"), "4")), N("32")),
+                          O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
+            j_calc = lambda v, e: v["rho"] * PI * v["L"] * v["d"] ** 4 / 32 + v["Jmotor"] + v["Jcoup"]
+            j_note = "实心圆柱绕轴线惯量 J = ρπLd⁴/32（= md²/8），另加电机转子与联轴器惯量。"
+        steps.append(StepDef(
+            id="J_rot", title="转动惯量（公式计算）",
+            desc="丝杠按实心/空心圆柱公式计算转动惯量，叠加电机转子与联轴器惯量。",
+            inputs=j_inputs,
+            out_sym=S("J", "转"), out_unit="kg·m²",
+            formula=j_formula, calc=j_calc, note=j_note,
+        ))
+    steps.append(StepDef(
+        id="alpha", title="额定电机角加速度",
+        desc="计算负载为设计推力时，电机额定转矩驱动下的角加速度。",
+        inputs=[
+            InputDef("Mr", "电机额定转矩", "N·m", "p:M_rated", "额定转矩。"),
+            InputDef("Ml", "负载转矩", "N·m", "s:M_load", "上一步负载转矩。"),
+            InputDef("Jm", "移动惯量", "kg·m²", "s:J_move", "折算移动惯量。"),
+            InputDef("Jr", "转动惯量", "kg·m²", "s:J_rot", "旋转件惯量。"),
+        ],
+        out_sym=S("α"), out_unit="rad/s²",
+        formula=F(R(S("M", "额定", key="Mr"), O("−"), S("M", "负载", key="Ml")),
+                  R(S("J", "移", key="Jm"), O("+"), S("J", "转", key="Jr"))),
+        calc=lambda v, e: (v["Mr"] - v["Ml"]) / (v["Jm"] + v["Jr"]),
+        note="α = (M_额定 − M_负载)/(J_移 + J_转)。",
+    ))
+    steps.append(StepDef(
+        id="a_rated", title="额定直线加速度",
+        desc="角加速度经导程换算为直线加速度。",
+        inputs=[
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "代入公式化为 m。", conv=0.001, conv_note="mm→m"),
+            InputDef("alpha", "电机角加速度", "rad/s²", "s:alpha", "额定角加速度。"),
+        ],
+        out_sym=S("a", "额定"), out_unit="m/s²",
+        formula=R(F(S("P", "s", key="Ps"), N("2π")), O("×"), S("α", key="alpha")),
+        calc=lambda v, e: v["Ps"] / (2 * PI) * v["alpha"],
+        note="a = Ps/(2π)·α。结果自动回填选型参数表。",
+    ))
+    steps.append(StepDef(
+        id="alpha_max", title="最大电机角加速度",
+        desc="电机最大转矩驱动下的角加速度。",
+        inputs=[
+            InputDef("Mmax", "电机最大转矩", "N·m", "p:M_max", "峰值转矩。"),
+            InputDef("Ml", "负载转矩", "N·m", "s:M_load", "负载转矩。"),
+            InputDef("Jm", "移动惯量", "kg·m²", "s:J_move", "折算移动惯量。"),
+            InputDef("Jr", "转动惯量", "kg·m²", "s:J_rot", "旋转件惯量。"),
+        ],
+        out_sym=S("α", "最大"), out_unit="rad/s²",
+        formula=F(R(S("M", "最大", key="Mmax"), O("−"), S("M", "负载", key="Ml")),
+                  R(S("J", "移", key="Jm"), O("+"), S("J", "转", key="Jr"))),
+        calc=lambda v, e: (v["Mmax"] - v["Ml"]) / (v["Jm"] + v["Jr"]),
+        note="α_max = (M_最大 − M_负载)/(J_移 + J_转)。",
+    ))
+    steps.append(StepDef(
+        id="t_start", title="加速到额定转速时间",
+        desc="以最大角加速度从静止加速到额定转速所需时间。",
+        inputs=[
+            InputDef("n", "额定转速", "rpm", "p:n_rated", "ω = 2πn/60。"),
+            InputDef("amax", "最大角加速度", "rad/s²", "s:alpha_max", "上一步结果。"),
+        ],
+        out_sym=S("t", "启动"), out_unit="s",
+        formula=F(R(N("2π"), S("n", key="n"), O("/"), N("60")), S("α", "最大", key="amax")),
+        calc=lambda v, e: (2 * PI * v["n"] / 60) / v["amax"],
+        note="t = ω/α_max，其中 ω = 2πn/60（如 3000rpm = 100π rad/s）。",
+    ))
+    steps.append(StepDef(
+        id="a_max", title="最大直线加速度",
+        desc="最大角加速度换算为最大直线加速度。",
+        inputs=[
+            InputDef("Ps", "丝杆导程", "mm", "p:Ps", "代入公式化为 m。", conv=0.001, conv_note="mm→m"),
+            InputDef("amax", "最大角加速度", "rad/s²", "s:alpha_max", "最大角加速度。"),
+        ],
+        out_sym=S("a", "最大"), out_unit="m/s²",
+        formula=R(F(S("P", "s", key="Ps"), N("2π")), O("×"), S("α", "最大", key="amax")),
+        calc=lambda v, e: v["Ps"] / (2 * PI) * v["amax"],
+        note="a_max = Ps/(2π)·α_max。结果自动回填选型参数表。",
+    ))
+    return SectionDef("accel", "估算直线加速度",
+                      "负载转矩、移动惯量、转动惯量，计算额定/最大角加速度与直线加速度。", steps)
+
+
+# ================================================================ 回填映射
+def standard_computed() -> dict:
+    def life_min(res, params):
+        vals = [r.value for k, r in res.items()
+                if k in ("cycles_screw", "brg_cycles", "brgF_cycles") and r.value is not None]
+        return min(vals) if vals else None
+    return {
+        "a_rated": lambda res, p: res["a_rated"].value if "a_rated" in res else None,
+        "a_max": lambda res, p: res["a_max"].value if "a_max" in res else None,
+        "life_actual": life_min,
+    }

@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller 打包产物（不入库）
+build/
+dist/
+*.spec
+*.exe
+
+# 用户项目数据（含设计参数，不入库）
+projects/
+
+# 本机显示/默认参数配置（提供 config.example.json 作为模板）
+config.json
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+
+# 临时与备份文件
+*.bak
+*.tmp
+~$*

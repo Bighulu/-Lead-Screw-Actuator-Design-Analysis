@@ -1,0 +1,8 @@
+{
+  "display_decimals": 3,
+  "mechanical_efficiency": {
+    "inverted_prs": 80.0,
+    "standard_prs": 90.0,
+    "ball_screw": 90.0
+  }
+}
