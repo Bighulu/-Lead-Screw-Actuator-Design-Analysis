@@ -150,6 +150,22 @@ class ParamDef:
         return True
 
 
+# 计算步骤输入项的符号映射（与公式中的希腊字母/下标写法一致）
+INPUT_SYMBOLS = {
+    "F": "F额定", "Favg": "F平均", "Fm": "F最大", "Fa": "Fₐ", "Fr": "Fᵣ",
+    "M": "M额定", "Mr": "M额定", "M_rated": "M额定", "Mmax": "M最大",
+    "M_max": "M最大", "Ml": "M负载", "Mz": "Mᶻ",
+    "Ps": "Ps", "eta": "η", "rho": "ρ", "beta": "β", "f": "f",
+    "fs": "fs", "lam": "λ", "g": "g", "S": "S", "S0": "S₀",
+    "L": "L", "L10": "L₁₀", "d": "d", "d1": "d₁", "d2": "d₂", "di": "d内",
+    "I": "I", "E": "E", "H": "H", "K": "K", "Ca": "Ca", "C0": "C₀a",
+    "Cb": "C轴承", "C1": "C单", "X": "X", "X0": "X₀", "Y": "Y", "Y0": "Y₀",
+    "P": "P", "alpha": "α", "amax": "a最大", "f_speed": "f转",
+    "Jm": "J输入", "Jmotor": "J电机", "Jcoup": "J联", "Jr": "J转",
+    "i": "i", "n": "n", "mu": "μ", "p_allow": "[p]", "sigma_allow": "[σ]",
+}
+
+
 @dataclass
 class InputDef:
     key: str
@@ -163,6 +179,11 @@ class InputDef:
     mode_group: str | None = None
     mode_value: str | None = None
     visible_when: dict | None = None
+    symbol: str = ""
+
+    def __post_init__(self):
+        if not self.symbol:
+            self.symbol = INPUT_SYMBOLS.get(self.key, "")
 
     def is_visible(self, params: dict) -> bool:
         if self.mode_group and self.mode_value is not None:
