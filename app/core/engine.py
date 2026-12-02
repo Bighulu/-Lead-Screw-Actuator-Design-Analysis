@@ -159,6 +159,19 @@ class InputDef:
     meaning: str = ""
     conv: float = 1.0
     conv_note: str = ""
+    # 显隐规则（与 ParamDef 一致）：切换时只刷新行显隐，不重建页面
+    mode_group: str | None = None
+    mode_value: str | None = None
+    visible_when: dict | None = None
+
+    def is_visible(self, params: dict) -> bool:
+        if self.mode_group and self.mode_value is not None:
+            if params.get(self.mode_group, "") != self.mode_value:
+                return False
+        for key, allowed in (self.visible_when or {}).items():
+            if params.get(key) not in allowed:
+                return False
+        return True
 
 
 @dataclass
@@ -173,6 +186,10 @@ class StepDef:
     calc: Callable
     note: str = ""
     check: Callable | None = None
+    # 按当前参数动态生成公式树（结构不变、内容随模式切换）
+    formula_fn: Callable | None = None
+    # 动态标题
+    title_fn: Callable | None = None
 
 
 @dataclass
@@ -240,9 +257,13 @@ class Engine:
         parts = []
         for sec in self.flow.sections:
             parts.append(sec.id + sec.title)
-            for st in sec.steps:
+        for st in sec.steps:
+            # 动态公式/显隐步骤的结构恒定，签名固定，避免切换时重建页面
+            if st.formula_fn or any(i.mode_group or i.visible_when for i in st.inputs):
+                parts.append(st.id + "|dynamic")
+            else:
                 parts.append(st.id + html(st.formula))
-                parts.extend(i.key + i.ref + i.label for i in st.inputs)
+            parts.extend(i.key + i.ref + i.label for i in st.inputs)
         for gname, pdefs in self.flow.param_groups:
             parts.append(gname)
             parts.extend(p.key + p.label + str(p.choices) for p in pdefs)
@@ -369,8 +390,14 @@ class Engine:
                     return sec.title
         return ""
 
+    def step_formula(self, step: StepDef) -> Node:
+        return step.formula_fn(self.project.params) if step.formula_fn else step.formula
+
+    def step_title(self, step: StepDef) -> str:
+        return step.title_fn(self.project.params) if step.title_fn else step.title
+
     def expr_html(self, step: StepDef) -> str:
-        return html(Row([step.out_sym, Op("="), step.formula]))
+        return html(Row([step.out_sym, Op("="), self.step_formula(step)]))
 
     def result_text(self, step: StepDef) -> str:
         r = self.results.get(step.id)
