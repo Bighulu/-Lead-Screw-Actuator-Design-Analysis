@@ -237,13 +237,18 @@ class ParamRow(QWidget):
         self.label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.label.setToolTip(pdef.meaning)
         name_wrap.addWidget(self.label)
-        self.symbol_label = QLabel(pdef.symbol if pdef.symbol and pdef.symbol != "—" else "")
-        if self.symbol_label.text():
-            # 与 Word 公式/公式标签一致的字体（Cambria Math）
+        sym = pdef.symbol if pdef.symbol and pdef.symbol != "—" else ""
+        # 用富文本 <i> 斜体 + 公式字体渲染，与公式中的希腊字母样式一致
+        self.symbol_label = QLabel(f"<i>{sym}</i>" if sym else "")
+        self.symbol_label.setTextFormat(Qt.RichText)
+        if sym:
             font = QFont("Cambria Math")
+            font.setItalic(True)
             font.setPointSizeF(12.0)
             self.symbol_label.setFont(font)
-            self.symbol_label.setStyleSheet("color:#1d4ed8;")
+            self.symbol_label.setStyleSheet(
+                "QLabel { font-family:'Cambria Math','Times New Roman',serif; "
+                "font-style:italic; color:#1d4ed8; }")
             self.symbol_label.setToolTip("参数符号（与公式中一致）")
         name_wrap.addWidget(self.symbol_label)
         name_wrap.addStretch(1)
@@ -325,6 +330,9 @@ class ParamRow(QWidget):
         self.unit.setProperty("muted", True)
         self.unit.setFixedWidth(64)
         self.unit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        # 可切换单位的参数：单位下拉已显示当前单位，右侧默认单位标签隐藏
+        if self.unit_group:
+            self.unit.hide()
         lay.addWidget(self.unit)
         lay.addWidget(help_button(self._help))
         self.apply_visibility()
@@ -541,6 +549,10 @@ class InputRow(QWidget):
 
     def refresh(self, engine, step):
         self.engine = engine
+        # 按获取方式/条件显示或隐藏本输入行（结构恒定，仅刷新显隐）
+        self.setVisible(self.inp.is_visible(engine.project.params))
+        if isinstance(self.source, QComboBox):
+            self.source.hidePopup()
         detail = engine.results[step.id].details.get(self.inp.key)
         if detail is None:
             return
@@ -572,8 +584,9 @@ class StepCard(QFrame):
         bar.setFixedWidth(4)
         bar.setStyleSheet("background:#2563eb; border-radius:2px;")
         head.addWidget(bar)
-        title = QLabel(step.title)
+        title = QLabel(engine.step_title(step))
         title.setProperty("h2", True)
+        self.title_label = title
         head.addWidget(title)
         head.addStretch(1)
         self.result_label = QLabel("—")
@@ -619,6 +632,7 @@ class StepCard(QFrame):
         r = engine.results.get(self.step.id)
         if r is None:
             return
+        self.title_label.setText(engine.step_title(self.step))
         self.formula_label.setText(engine.expr_html(self.step))
         self.result_label.setText(engine.result_text(self.step))
         self.process_label.setText("计算过程：" + r.process)
