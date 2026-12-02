@@ -441,56 +441,61 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         calc=lambda v, e: (v["F"] / v["g"]) * (v["Ps"] / (2 * PI)) ** 2,
         note="J_移 = m(Ps/2π)² = (F/g)(Ps/2π)²。",
     ))
-    if params.get("J_mode", "formula") == "manual":
-        steps.append(StepDef(
-            id="J_rot", title="转动惯量（手动实测值）",
-            desc="转动惯量取手动输入的实测值（如 CAD 质量属性-惯性张量-Lxx），换算单位后代入。",
-            inputs=[
-                InputDef("Jm", "转动惯量", "kg·mm²", "p:J_rot_manual",
-                         "实测转动惯量，单位 kg·mm²。", conv=1e-6, conv_note="kg·mm²→kg·m²"),
-            ],
-            out_sym=S("J", "转"), out_unit="kg·m²",
-            formula=S("J", "输入", key="Jm"),
-            calc=lambda v, e: v["Jm"],
-            note="单位换算：1 kg·mm² = 10⁻⁶ kg·m²。如需公式计算请在选型参数切换“公式计算”。",
-        ))
-    else:
-        hollow = params.get("J_formula_type", "solid") == "hollow"
-        j_inputs = [
-            InputDef("rho", "材料密度", "kg/m³", "p:rho", "钢材约 7850 kg/m³。"),
-            InputDef("L", "丝杠长度", "mm", "p:L_screw", "旋转部分长度。", conv=0.001, conv_note="mm→m"),
-            InputDef("d", "丝杠直径", "mm", "p:d0", "丝杠中径/外径。", conv=0.001, conv_note="mm→m"),
-        ]
-        if hollow:
-            j_inputs.append(InputDef("di", "丝杠内径", "mm", "p:d_inner", "空心内径。",
-                                     conv=0.001, conv_note="mm→m"))
-        j_inputs += [
-            InputDef("Jmotor", "电机转子惯量", "kg·mm²", "p:J_motor", "查电机样册。",
-                     conv=1e-6, conv_note="kg·mm²→kg·m²"),
-            InputDef("Jcoup", "联轴器惯量", "kg·mm²", "p:J_coupling", "查联轴器样册。",
-                     conv=1e-6, conv_note="kg·mm²→kg·m²"),
-        ]
-        if hollow:
-            j_formula = R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
-                              P(R(Sup(S("d", key="d"), "4"), O("−"), Sup(S("d", "内", key="di"), "4")))),
-                          N("32")),
-                          O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
-            j_calc = lambda v, e: (v["rho"] * PI * v["L"] * (v["d"] ** 4 - v["di"] ** 4) / 32
-                                   + v["Jmotor"] + v["Jcoup"])
-            j_note = "空心圆柱绕轴线惯量 J = ρπL(d⁴−d内⁴)/32，另加电机转子与联轴器惯量。"
-        else:
-            j_formula = R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
-                              Sup(S("d", key="d"), "4")), N("32")),
-                          O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
-            j_calc = lambda v, e: v["rho"] * PI * v["L"] * v["d"] ** 4 / 32 + v["Jmotor"] + v["Jcoup"]
-            j_note = "实心圆柱绕轴线惯量 J = ρπLd⁴/32（= md²/8），另加电机转子与联轴器惯量。"
-        steps.append(StepDef(
-            id="J_rot", title="转动惯量（公式计算）",
-            desc="丝杠按实心/空心圆柱公式计算转动惯量，叠加电机转子与联轴器惯量。",
-            inputs=j_inputs,
-            out_sym=S("J", "转"), out_unit="kg·m²",
-            formula=j_formula, calc=j_calc, note=j_note,
-        ))
+    # 固定步骤结构：全部输入项都在，按 J_mode / J_formula_type 显隐。
+    # 这样切换获取方式不会改变 structure_signature，界面只刷新行显隐而不重建页面。
+    j_inputs = [
+        InputDef("Jm", "转动惯量（实测）", "kg·mm²", "p:J_rot_manual",
+                 "实测转动惯量，单位 kg·mm²。", conv=1e-6, conv_note="kg·mm²→kg·m²",
+                 mode_group="J_mode", mode_value="manual"),
+        InputDef("rho", "材料密度", "kg/m³", "p:rho", "钢材约 7850 kg/m³。",
+                 mode_group="J_mode", mode_value="formula"),
+        InputDef("L", "丝杠长度", "mm", "p:L_screw", "旋转部分长度。",
+                 conv=0.001, conv_note="mm→m", mode_group="J_mode", mode_value="formula"),
+        InputDef("d", "丝杠直径", "mm", "p:d0", "丝杠中径/外径。",
+                 conv=0.001, conv_note="mm→m", mode_group="J_mode", mode_value="formula"),
+        InputDef("di", "丝杠内径", "mm", "p:d_inner", "空心内径。",
+                 conv=0.001, conv_note="mm→m", mode_group="J_mode", mode_value="formula",
+                 visible_when={"J_formula_type": ("hollow",)}),
+        InputDef("Jmotor", "电机转子惯量", "kg·mm²", "p:J_motor", "查电机样册。",
+                 conv=1e-6, conv_note="kg·mm²→kg·m²", mode_group="J_mode", mode_value="formula"),
+        InputDef("Jcoup", "联轴器惯量", "kg·mm²", "p:J_coupling", "查联轴器样册。",
+                 conv=1e-6, conv_note="kg·mm²→kg·m²", mode_group="J_mode", mode_value="formula"),
+    ]
+
+    def j_calc(v, e):
+        p = e.project.params
+        if p.get("J_mode", "formula") == "manual":
+            return v["Jm"]
+        if p.get("J_formula_type", "solid") == "hollow":
+            return v["rho"] * PI * v["L"] * (v["d"] ** 4 - v["di"] ** 4) / 32 + v["Jmotor"] + v["Jcoup"]
+        return v["rho"] * PI * v["L"] * v["d"] ** 4 / 32 + v["Jmotor"] + v["Jcoup"]
+
+    def j_formula_fn(p):
+        if p.get("J_mode", "formula") == "manual":
+            return S("J", "输入", key="Jm")
+        if p.get("J_formula_type", "solid") == "hollow":
+            return R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
+                         P(R(Sup(S("d", key="d"), "4"), O("−"), Sup(S("d", "内", key="di"), "4")))),
+                     N("32")), O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
+        return R(F(R(S("ρ", key="rho"), N("π"), S("L", key="L"),
+                     Sup(S("d", key="d"), "4")), N("32")),
+                 O("+"), S("J", "电机", key="Jmotor"), O("+"), S("J", "联", key="Jcoup"))
+
+    def j_title_fn(p):
+        if p.get("J_mode", "formula") == "manual":
+            return "转动惯量（手动实测值）"
+        return "转动惯量（公式计算）"
+
+    j_formula = j_formula_fn(params)
+    steps.append(StepDef(
+        id="J_rot", title=j_title_fn(params),
+        desc="手动实测值，或按实心/空心圆柱公式计算并叠加电机转子与联轴器惯量。",
+        inputs=j_inputs,
+        out_sym=S("J", "转"), out_unit="kg·m²",
+        formula=j_formula, calc=j_calc,
+        formula_fn=j_formula_fn, title_fn=j_title_fn,
+        note="手动：J输入×10⁻⁶；公式实心：ρπLd⁴/32；空心：ρπL(d⁴−d内⁴)/32，均叠加转子与联轴器惯量。",
+    ))
     steps.append(StepDef(
         id="alpha", title="额定电机角加速度",
         desc="计算负载为设计推力时，电机额定转矩驱动下的角加速度。",
