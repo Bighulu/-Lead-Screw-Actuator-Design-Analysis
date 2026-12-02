@@ -47,9 +47,9 @@ def get_model(category: str, model: str) -> dict | None:
 
 # 非标型号可自定义的字段及其默认基准（沿用深沟球常用值）
 CUSTOM_FIELD_DEFAULTS = {
-    "Cr": 10000.0, "C0r": 10000.0, "d": 25.0, "D": 52.0, "B": 15.0,
+    "Cr": 10000.0, "C0r": 10000.0,
     "X0": 0.6, "Y0": 0.5, "e": 0.26, "X": 0.56, "Y": 1.6,
-    "life_exp": 3.0, "row_exp": 0.7, "angle": 0.0,
+    "life_exp": 3.0, "row_exp": 0.7,
 }
 
 
