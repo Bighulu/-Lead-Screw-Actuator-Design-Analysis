@@ -43,7 +43,7 @@ python main.py
 
 ### 使用打包 exe
 
-无需安装 Python。请到本仓库 [Releases](https://github.com/Bighulu/-Lead-Screw-Actuator-Design-Analysis/releases) 页面下载最新版 `电缸设计计算.exe`，双击即可运行。
+无需安装 Python。请到本仓库 [Releases](https://github.com/Bighulu/-Lead-Screw-Actuator-Design-Analysis/releases) 页面下载最新版 `ActuatorDesignCalculator.exe`（即电缸设计计算程序），双击即可运行。
 
 每次发布的 exe 对应当时的源码版本，可搭配 Releases 页面更新的说明查看改动。
 
