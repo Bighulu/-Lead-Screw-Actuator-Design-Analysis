@@ -5,11 +5,12 @@ __pycache__/
 .venv/
 venv/
 
-# PyInstaller 打包产物（不入库）
+# PyInstaller 打包中间产物（不入库）；最终 exe 作为交付物入库
 build/
 dist/
 *.spec
 *.exe
+!电缸设计计算.exe
 
 # 用户项目数据（含设计参数，不入库）
 projects/
