@@ -72,6 +72,44 @@ def hide_popups(widget):
             dlg.hide()
 
 
+class CollapsibleBox(QFrame):
+    """可折叠分组：点击标题展开/收起内容，默认收起。
+
+    构造阶段只隐藏内容（setVisible(False) 安全）；绝不在此处 setVisible(True)，
+    避免未挂父控件时被 Qt 当成顶层窗口弹出。
+    """
+
+    def __init__(self, title, parent=None):
+        super().__init__(parent)
+        self.setProperty("card", True)
+        self._title = title
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.toggle = QPushButton("▸  " + title)
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(False)
+        self.toggle.setProperty("flat", True)
+        self.toggle.setCursor(Qt.PointingHandCursor)
+        self.toggle.setStyleSheet(
+            "QPushButton { text-align:left; font-weight:bold; color:#374151;"
+            " padding:8px 12px; border-radius:8px; }"
+            "QPushButton:hover { background:#eff6ff; }"
+            "QPushButton:checked { color:#1d4ed8; }")
+        self.toggle.toggled.connect(self._on_toggled)
+        outer.addWidget(self.toggle)
+        self.content = QWidget()
+        self.content_layout = QVBoxLayout(self.content)
+        self.content_layout.setContentsMargins(14, 2, 14, 12)
+        self.content_layout.setSpacing(6)
+        outer.addWidget(self.content)
+        self.content.hide()
+
+    def _on_toggled(self, checked):
+        self.toggle.setText(("▾  " if checked else "▸  ") + self._title)
+        self.content.setVisible(checked)
+
+
 def help_button(on_click) -> QPushButton:
     """圆形 i 帮助徽标（避免特殊字符缺字形显示为方块）。"""
     b = QPushButton("i")

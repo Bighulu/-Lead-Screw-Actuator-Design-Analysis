@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from PySide6.QtCore import Qt
-from .widgets import ParamRow, muted, chip
+from .widgets import ParamRow, muted, chip, CollapsibleBox
 from ..core.formulas import SCREW_TYPES, type_name, key_steps
 
 # 非标轴承字段归属：入口字段与其子字段收进同一个可折叠面板
@@ -53,8 +53,8 @@ class SelectionPage(QScrollArea):
         lay.addWidget(type_box)
 
         # 创建项目后按丝杆类型展示对应计算方式（关键公式）；新建阶段不展示
-        self.formula_box = QGroupBox("本类型计算方式（关键公式）")
-        fl = QVBoxLayout(self.formula_box)
+        self.formula_box = CollapsibleBox("本类型计算方式（关键公式）")
+        fl = self.formula_box.content_layout
         fl.setSpacing(6)
         for step in key_steps(project.screw_type, engine.flow):
             row = QHBoxLayout()
