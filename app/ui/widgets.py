@@ -36,7 +36,7 @@ def muted(text: str) -> QLabel:
     return lb
 
 
-GITHUB_URL = "https://github.com/Bighulu/-Lead-Screw-Actuator-Design-Analysis"
+from ..core import GITHUB_URL
 
 
 def github_footer() -> QLabel:
@@ -879,9 +879,36 @@ class StepCard(QFrame):
         self.process_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.process_label)
 
+        check_head = QHBoxLayout()
+        check_head.setSpacing(6)
         self.check_label = QLabel()
         self.check_label.setWordWrap(True)
-        lay.addWidget(self.check_label)
+        check_head.addWidget(self.check_label, 1)
+        self.check_toggle = QPushButton("查看依据 ▸")
+        self.check_toggle.setStyleSheet(
+            "QPushButton { border:none; background:transparent; color:#2563eb;"
+            " font-size:9pt; padding:2px 6px; text-align:left; }"
+            "QPushButton:hover { background:#eff6ff; border-radius:6px; }")
+        self.check_toggle.setCheckable(True)
+        self.check_toggle.setCursor(Qt.PointingHandCursor)
+        self.check_toggle.setToolTip("展开查看判定来源、阈值依据、公式与代入过程")
+        self.check_toggle.toggled.connect(self._on_check_toggled)
+        check_head.addWidget(self.check_toggle)
+        lay.addLayout(check_head)
+
+        # 判定依据详情：默认收起。构造阶段只隐藏，避免在未挂布局时触发顶层窗口。
+        self.check_detail = QFrame()
+        self.check_detail.setProperty("card", True)
+        vl = QVBoxLayout(self.check_detail)
+        vl.setContentsMargins(12, 8, 12, 8)
+        vl.setSpacing(5)
+        self.check_detail_label = QLabel()
+        self.check_detail_label.setTextFormat(Qt.RichText)
+        self.check_detail_label.setWordWrap(True)
+        self.check_detail_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        vl.addWidget(self.check_detail_label)
+        lay.addWidget(self.check_detail)
+        self.check_detail.hide()
 
         if step.note:
             lay.addWidget(muted("说明：" + step.note))
@@ -917,5 +944,87 @@ class StepCard(QFrame):
                 self.check_label.hide()
         self.status_chip.style().unpolish(self.status_chip)
         self.status_chip.style().polish(self.status_chip)
+        self._render_check_detail(engine, r)
         for row in self.rows.values():
             row.refresh(engine, self.step)
+
+    def _on_check_toggled(self, checked):
+        self.check_detail.setVisible(checked)
+        self.check_toggle.setText("收起依据 ▾" if checked else "查看依据 ▸")
+
+    def _render_check_detail(self, engine, r):
+        """自动生成判定详情：来源 / 阈值依据 / 公式 / 代入过程 / 输入来源。"""
+        step = self.step
+        sec = engine.flow_section_of(step.id)
+        parts = [f"<b>判定来源</b>：{sec} → {engine.step_title(step)}"]
+        if step.check_source:
+            parts.append(f"<b>判定标准来源</b>：{step.check_source}")
+        elif step.desc:
+            parts.append(f"<b>步骤说明</b>：{step.desc}")
+        if r.check_text:
+            color = "#15803d" if r.check_status is True else (
+                "#b91c1c" if r.check_status is False else "#6b7280")
+            parts.append(f'<b>判定结论与阈值依据</b>：<span style="color:{color}">{r.check_text}</span>')
+        parts.append(f"<b>计算依据（公式）</b>：{engine.expr_html(step)}")
+        parts.append(f"<b>形成过程</b>：{r.process}")
+        if r.details:
+            lines = []
+            for inp in step.inputs:
+                d = r.details.get(inp.key)
+                if d is None:
+                    continue
+                raw = d.raw
+                val = f"{raw:g}" if isinstance(raw, (int, float)) else str(raw)
+                conv = f"（{d.conv_note}）" if d.conv_note else ""
+                lines.append(f"· {inp.label}：{val} {inp.unit}{conv} ← {d.ref_label}")
+            if lines:
+                parts.append("<b>输入来源与数值</b>：<br>" + "<br>".join(lines))
+        # 轴承联动数据源：本步直接或经上游一步（s:）引用轴承样册字段时展示。
+        # 轴承数据变化后 refresh 会重算并自动刷新这些显示。
+        bearing_details = [
+            d for d in r.details.values()
+            if d.ref.startswith(("b:", "bf:"))
+        ]
+        if not bearing_details:
+            # 沿 s: 引用链向上递归追溯，直到找到取自轴承样册的字段
+            seen = {step.id}
+            queue = [d.ref[2:] for d in r.details.values() if d.ref.startswith("s:")]
+            while queue and not bearing_details:
+                sid = queue.pop(0)
+                if sid in seen:
+                    continue
+                seen.add(sid)
+                upstream = engine.results.get(sid)
+                if upstream is None:
+                    continue
+                for d in upstream.details.values():
+                    if d.ref.startswith(("b:", "bf:")):
+                        bearing_details.append(d)
+                    elif d.ref.startswith("s:"):
+                        queue.append(d.ref[2:])
+        if bearing_details:
+            end = "brg_free" if any(d.ref.startswith("bf:") for d in bearing_details) else "brg"
+            params = engine.project.params
+            model = params.get(f"{end}_model", "") or "—"
+            cat = params.get(f"{end}_category", "")
+            fields = bearings.bearing_fields_for(params, end)
+            cr = fields.get("Cr")
+            c0r = fields.get("C0r")
+            parts.append(
+                "<b>轴承联动数据源</b>："
+                f"{'游动端' if end == 'brg_free' else '固定端'}型号 {model}"
+                f"（类别 {cat}，Cr={cr:g} N，C0r={c0r:g} N）；"
+                "轴承型号/载荷变化后本步结果自动重算并保持与选型栏一致。"
+                if isinstance(cr, (int, float)) and isinstance(c0r, (int, float))
+                else "<b>轴承联动数据源</b>：取自所选型号样册，随轴承数据自动重算。")
+            # 速度类联动：轴承循环寿命按当前运行速度/行程估算工作小时数
+            if step.id.endswith("cycles") and "brg" in step.id:
+                hours = engine.hours_from_cycles(r.value) if hasattr(engine, "hours_from_cycles") else None
+                if hours:
+                    parts.append(
+                        f"<b>速度类联动（估算）</b>：按运行速度 v={params.get('v', 0):g} mm/s、"
+                        f"行程 S={params.get('S', 0):g} mm 估算，"
+                        f"该寿命约 {hours:.1f} 工作小时；轴承数据或运行速度变化后同步重算。")
+        if step.note:
+            parts.append(f"<b>补充说明</b>：{step.note}")
+        self.check_detail_label.setText("<br>".join(parts))
