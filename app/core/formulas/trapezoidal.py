@@ -43,6 +43,7 @@ def geometry_section(num="2.1") -> SectionDef:
         formula=R(N("arctan"), P(F(S("P", "s", key="Ps"), R(N("π"), S("d", "2", key="d2"))))),
         calc=lambda v, e: math.degrees(math.atan(v["Ps"] / (PI * v["d2"]))),
         note="λ = arctan(Ps/(πd2))。自锁条件 λ ≤ ρ'。",
+        check_source="自锁条件来源：丝杠导程 Ps、中径 d0 与当量摩擦角 ρ'（由摩擦系数与牙型角形成）。",
         check=lambda val, v, e: (
             val <= (e.results["rho_prime"].value if "rho_prime" in e.results else 0),
             f"λ = {val:.4g}° {'≤' if val <= e.results['rho_prime'].value else '>'} "
@@ -82,6 +83,7 @@ def wear_strength_section(num="2.4") -> SectionDef:
         formula=F(S("F", key="F"), R(N("0.5π"), S("d", "2", key="d2"), S("H", key="H"))),
         calc=lambda v, e: v["F"] / (0.5 * PI * v["d2"] * v["H"]),
         note="p = F/(πd2·h·u)，螺纹工作高度 h=0.5Ps、圈数 u=H/Ps，化简为 p = F/(0.5πd2H)。",
+        check_source="耐磨性压强阈值来源：选型参数「许用压强 p_allow」；由设计推力 F_design、丝杠中径 d0 与螺母高度 H 形成。",
         check=lambda val, v, e: (
             val <= v["p_allow"],
             f"p = {val:.4g} MPa {'≤' if val <= v['p_allow'] else '>'} [p] = {v['p_allow']:.4g} MPa，"
@@ -102,6 +104,7 @@ def wear_strength_section(num="2.4") -> SectionDef:
                   R(N("π"), Sup(S("d", "1", key="d1"), "2"))),
         calc=lambda v, e: 4 * v["Fm"] / (PI * v["d1"] ** 2),
         note="σ = 4F/(πd1²) ≤ [σ]。必要时另按弯扭合成校核。",
+        check_source="危险截面强度阈值来源：选型参数「许用应力 sigma_allow」；由极限推力 F_m 与丝杠小径 d1 形成。",
         check=lambda val, v, e: (
             val <= v["sigma_allow"],
             f"σ = {val:.4g} MPa {'≤' if val <= v['sigma_allow'] else '>'} "
