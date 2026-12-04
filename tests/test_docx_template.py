@@ -38,6 +38,21 @@ def test_docx_project_template_roundtrip():
         assert "设计计算" in paragraphs
         assert any(t.startswith("ACTUATOR_PROJECT_DATA:") for t in paragraphs)
         assert len(doc.element.body.findall(".//" + qn("m:oMath"))) > 0
+        # 尾注含可点击的 GitHub 开源地址（与 UI 页脚共用同一常量）
+        from app.core import GITHUB_URL
+        assert any("开源地址" in t and GITHUB_URL in t for t in paragraphs)
+        links = doc.element.body.findall(".//" + qn("w:hyperlink"))
+        assert len(links) >= 1
+        # 超链接内部 rPr 元素顺序必须符合 OOXML schema，否则 Word 打不开
+        order = ["rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike",
+                 "dstrike", "outline", "shadow", "emboss", "imprint", "noProof",
+                 "snapToGrid", "vanish", "webHidden", "color", "spacing", "w",
+                 "kern", "position", "sz", "szCs", "highlight", "u"]
+        for link in links:
+            for rpr in link.iter(qn("w:rPr")):
+                names = [c.tag.split("}")[-1] for c in rpr]
+                idx = [order.index(n) for n in names if n in order]
+                assert idx == sorted(idx), f"rPr 顺序非法: {names}"
 
         import app.core.project as project_module
         original = project_module.projects_dir
