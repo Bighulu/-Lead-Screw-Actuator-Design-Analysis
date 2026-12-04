@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """共用计算步骤构建器。
 
 反向式/正向式行星滚柱丝杠共用推力/寿命/静强度/轴承/加速度公式族；
@@ -15,6 +15,13 @@ from ..engine import ParamDef, InputDef, StepDef, SectionDef
 from .. import bearings
 
 PI = math.pi
+
+# 直线加速度工况约束阈值（工程经验缺省值，按电机/丝杠样册可调整）
+ACCEL_LIMIT_G = 5.0          # 最大直线加速度能力上限（g）
+T_START_MIN_S = 0.05         # 最短启动时间（s），过短机械冲击大
+T_START_MAX_S = 5.0          # 最长启动时间（s），过长响应差
+M_MARGIN_MIN = 0.10          # 额定转矩相对负载转矩的最小余量
+G0 = 9.80665                 # 标准重力加速度，仅用于 g 值换算判定
 
 
 # ================================================================ 选型参数
@@ -247,6 +254,8 @@ def thrust_section(num="2.1", eta_ref="p:eta", eta_conv=0.01, eta_unit="%") -> S
                   S("P", "s", key="Ps")),
         calc=lambda v, e: (v["M_rated"] - v["Mz"]) * 2 * PI * v["eta"] / v["Ps"],
         note="电机转矩扣除摩擦后经丝杠副转换为直线推力：F = (M_额定−M_z)·2πη/Ps。",
+        check_source="选型参数「额定推力 F_design」；电机额定转矩 M_rated、丝杠导程 Ps、机械效率 eta、摩擦转矩 Mz。",
+
         check=lambda val, v, e: (
             val >= e.project.params.get("F_design", 0),
             f"{'满足' if val >= e.project.params.get('F_design', 0) else '不满足'}设计推力要求："
@@ -288,6 +297,8 @@ def life_section(num="2.2") -> SectionDef:
                   R(N("2"), O("×"), S("S", key="S"))),
         calc=lambda v, e: v["L10"] * 1e6 * v["Ps"] / (2 * v["S"]),
         note="寿命(次) = L10×10⁶×导程/(2×行程)；往复一次计一次。",
+        check_source="选型参数「额定寿命 N_target」；丝杠副额定动载荷 Ca、载荷系数 K、设计推力 F_design。",
+
         check=lambda val, v, e: (
             val >= e.project.params.get("N_target", 0),
             f"{'满足' if val >= e.project.params.get('N_target', 0) else '不满足'}目标寿命："
@@ -326,6 +337,8 @@ def static_section(num="2.3", eta_ref="p:eta", eta_conv=0.01, eta_unit="%",
                   S("P", "s", key="Ps")),
         calc=lambda v, e: (v["M_max"] - v["Mz"]) * 2 * PI * v["eta"] / v["Ps"] / 1000.0,
         note="F_m = (M_最大−M_z)·2πη/Ps，结果化为 kN 与额定静载荷比较。",
+        check_source="选型参数「静强度安全系数 S0」；丝杠副额定静载荷 C0a、载荷系数 K、设计推力 F_design。",
+
         check=_check,
     )
     return SectionDef("static", "丝杆静强度校核",
@@ -461,6 +474,8 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
                            or e.results[prefix + "life"].value is None
                            else v["L10"] * 1e6 * v["Ps"] / (2 * v["S"])),
         note="电缸标准寿命取丝杠副与两端轴承寿命换算循环次数中的最小值。",
+        check_source="寿命阈值来源：选型参数「目标寿命 N_target」；循环次数由轴承样册 Cr/C0r "
+                     "算出的 L10、丝杠导程 Ps 与行程 S 形成，轴承型号/载荷变化即自动重算。",
         check=lambda val, v, e: (
             val >= e.project.params.get("N_target", 0),
             f"{'满足' if val >= e.project.params.get('N_target', 0) else '不满足'}目标寿命 "
@@ -513,6 +528,8 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
         out_sym=S("P", "0"), out_unit="N",
         formula=s_formula, calc=s_calc,
         note=cat.get("static_note", "") + " P0 = max(X0·Fr + Y0·Fa, Fr)。",
+        check_source="静强度阈值来源：轴承样册额定静载荷 C0r（国标按型号查库、非标取自定义值）"
+                     " ÷ 选型参数「静强度安全系数 S0」；随轴承型号/类别联动。",
         check=s_check,
     ))
     if with_max:
@@ -523,6 +540,8 @@ def _end_steps(prefix: str, ns: str, cat_key: str, model: str, count_ref: str,
             out_sym=S("P", "0max"), out_unit="N",
             formula=s_formula, calc=s_calc,
             note="极限载荷静强度校核，安全系数取 1.5。",
+            check_source="极限静强度阈值来源：轴承样册额定静载荷 C0r ÷ 选型参数"
+                         "「极限静强度安全系数 S0_max」；随轴承型号/类别联动。",
             check=s_check,
         ))
     # 游动端轴向载荷为 0 时，隐藏受其影响的计算步骤卡片（输入框始终保留）
@@ -656,6 +675,13 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         formula=F(R(S("M", "额定", key="Mr"), O("−"), S("M", "负载", key="Ml")),
                   R(S("J", "移", key="Jm"), O("+"), S("J", "转", key="Jr"))),
         calc=lambda v, e: (v["Mr"] - v["Ml"]) / (v["Jm"] + v["Jr"]),
+        check_source="额定转矩余量阈值来源：选型参数「额定转矩 M_rated」与负载转矩 M_load，"
+                     "阈值常量 M_MARGIN_MIN 定义于 common.py（工程经验缺省，可按样册调整）。",
+        check=lambda val, v, e: (
+            v["Mr"] >= v["Ml"] * (1 + M_MARGIN_MIN),
+            f"额定转矩余量 {(v['Mr'] / v['Ml'] - 1) * 100:.1f}%"
+            f" {'≥' if v['Mr'] >= v['Ml'] * (1 + M_MARGIN_MIN) else '<'}"
+            f" 要求 {M_MARGIN_MIN * 100:.0f}%"),
         note="α = (M_额定 − M_负载)/(J_移 + J_转)。",
     ))
     steps.append(StepDef(
@@ -668,6 +694,14 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         out_sym=S("a", "额定"), out_unit="m/s²",
         formula=R(F(S("P", "s", key="Ps"), N("2π")), O("×"), S("α", key="alpha")),
         calc=lambda v, e: v["Ps"] / (2 * PI) * v["alpha"],
+        check_source="加速度能力边界：0 < a_rated ≤ ACCEL_LIMIT_G×g0（阈值常量见 common.py）；由 Ps/(2π)·α 形成，随导程与额定转矩联动。",
+
+        check=lambda val, v, e: (
+            0 < val <= ACCEL_LIMIT_G * G0,
+            f"额定加速度 {val:.4g} m/s²"
+            f" {'在' if 0 < val <= ACCEL_LIMIT_G * G0 else '不在'}"
+            f" (0, {ACCEL_LIMIT_G:g}g={ACCEL_LIMIT_G * G0:.1f} m/s²] 能力区间；"
+            + ("额定转矩不足以克服负载" if val <= 0 else "")),
         note="a = Ps/(2π)·α。结果自动回填选型参数表。",
     ))
     steps.append(StepDef(
@@ -683,6 +717,12 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         formula=F(R(S("M", "最大", key="Mmax"), O("−"), S("M", "负载", key="Ml")),
                   R(S("J", "移", key="Jm"), O("+"), S("J", "转", key="Jr"))),
         calc=lambda v, e: (v["Mmax"] - v["Ml"]) / (v["Jm"] + v["Jr"]),
+        check_source="选型参数「最大转矩 M_max」必须大于负载转矩 M_load，否则峰值工况无法驱动。",
+
+        check=lambda val, v, e: (
+            v["Mmax"] > v["Ml"],
+            f"峰值转矩 {v['Mmax']:.3g} N·m {'>' if v['Mmax'] > v['Ml'] else '≤'}"
+            f" 负载转矩 {v['Ml']:.3g} N·m"),
         note="α_max = (M_最大 − M_负载)/(J_移 + J_转)。",
     ))
     steps.append(StepDef(
@@ -695,6 +735,14 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         out_sym=S("t", "启动"), out_unit="s",
         formula=F(R(N("2π"), S("n", key="n"), O("/"), N("60")), S("α", "最大", key="amax")),
         calc=lambda v, e: (2 * PI * v["n"] / 60) / v["amax"],
+        check_source="启动时间工程区间 [T_START_MIN_S, T_START_MAX_S]（阈值常量见 common.py）；由额定转速与 α_max 形成。",
+
+        check=lambda val, v, e: (
+            T_START_MIN_S <= val <= T_START_MAX_S,
+            f"启动时间 {val:.4g} s {'在' if T_START_MIN_S <= val <= T_START_MAX_S else '不在'}"
+            f" [{T_START_MIN_S:g}, {T_START_MAX_S:g}] s 合理区间"
+            + ("（过短，机械冲击大）" if val < T_START_MIN_S else
+               "（过长，响应差）" if val > T_START_MAX_S else "")),
         note="t = ω/α_max，其中 ω = 2πn/60（如 3000rpm = 100π rad/s）。",
     ))
     steps.append(StepDef(
@@ -707,6 +755,12 @@ def accel_section(params: dict, num="2.5", eta_ref="p:eta", eta_conv=0.01,
         out_sym=S("a", "最大"), out_unit="m/s²",
         formula=R(F(S("P", "s", key="Ps"), N("2π")), O("×"), S("α", "最大", key="amax")),
         calc=lambda v, e: v["Ps"] / (2 * PI) * v["amax"],
+        check_source="加速度能力边界：0 < a_max ≤ ACCEL_LIMIT_G×g0（阈值常量见 common.py）；随导程与最大转矩联动。",
+
+        check=lambda val, v, e: (
+            0 < val <= ACCEL_LIMIT_G * G0,
+            f"最大加速度 {val:.4g} m/s² ({val / G0:.2f}g)"
+            f" {'≤' if val <= ACCEL_LIMIT_G * G0 else '>'} 能力上限 {ACCEL_LIMIT_G:g}g"),
         note="a_max = Ps/(2π)·α_max。结果自动回填选型参数表。",
     ))
     return SectionDef("accel", "估算直线加速度",
