@@ -47,6 +47,7 @@ def stability_section(params: dict, num="2.4") -> SectionDef:
                   Sup(P(R(S("μ", key="mu"), S("L", key="L"))), "2")),
         calc=lambda v, e: PI ** 2 * v["E"] * v["I"] / (v["mu"] * v["L"]) ** 2 / 1000.0,
         note="欧拉临界载荷 F_cr = π²EI/(μL)²。校核条件：F_设计 ≤ F_cr/fs。",
+        check_source="压杆稳定性阈值来源：丝杠材料弹性模量 E、截面惯量 I、支承方式系数 μ 与选型参数「行程 S」、安全系数 fs。",
         check=lambda val, v, e: (
             e.project.params.get("F_design", 0) / 1000.0 <= val / v["fs"],
             f"F_设计 = {e.project.params.get('F_design', 0) / 1000.0:.4g} kN "
@@ -68,6 +69,7 @@ def stability_section(params: dict, num="2.4") -> SectionDef:
                   F(S("d", "1", key="d1"), Sup(S("L", key="L"), "2")), O("×"), N("10⁷")),
         calc=lambda v, e: v["f_speed"] * v["d1"] / v["L"] ** 2 * 1e7,
         note="丝杠样册实用公式 n_cr = f·d1/L²×10⁷（d1、L 单位 mm）。",
+        check_source="临界转速阈值来源：支承方式系数 f_speed、丝杠中径 d0 与行程 S；额定转速 n_rated 来自选型参数。",
         check=lambda val, v, e: (
             e.project.params.get("n_rated", 0) <= 0.8 * val,
             f"n_额定 = {e.project.params.get('n_rated', 0):.4g} rpm "
