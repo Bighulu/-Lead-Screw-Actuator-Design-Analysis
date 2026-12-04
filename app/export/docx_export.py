@@ -18,7 +18,7 @@ from docx.oxml import parse_xml
 
 from ..core.formula import omml, linear, fmt_val, Row, Op
 from ..core.formulas import type_name
-from ..core import bearings
+from ..core import bearings, GITHUB_URL
 
 
 def _set_font(style_or_run, name_cn="宋体", name_en="Times New Roman", size=10.5,
@@ -43,6 +43,26 @@ def _set_font(style_or_run, name_cn="宋体", name_en="Times New Roman", size=10
 def _add_equation(par, node):
     xml = f'<m:oMath {nsdecls("m", "w")}>{omml(node)}</m:oMath>'
     par._p.append(parse_xml(xml))
+
+
+def _add_hyperlink(par, url: str, text: str | None = None):
+    """在段落中插入可点击的外部超链接（Word 原生 hyperlink）。
+
+    用 python-docx 的 run 构造 rPr，避免手写 XML 时元素顺序/命名空间不符合
+    OOXML schema 导致 Word 无法打开。
+    """
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+
+    rid = par.part.relate_to(url, RT.HYPERLINK, is_external=True)
+    text = text or url
+    hyperlink = parse_xml(
+        f'<w:hyperlink {nsdecls("w", "r")} r:id="{rid}"/>')
+    run = par.add_run()
+    run.text = text
+    _set_font(run, size=9, color=(0x05, 0x63, 0xC1))
+    run.font.underline = True
+    hyperlink.append(run._r)
+    par._p.append(hyperlink)
 
 
 def _param_display(pdef, project, engine):
@@ -172,6 +192,10 @@ def export_document(project, engine, path: str):
     fr = fp.add_run("本说明书由“电缸设计计算”软件自动生成。轴承额定载荷为国标尺寸系列样册参考值，"
                     "正式选型请以所选厂家样册为准；重力加速度、惯量等参数以项目填写值为准。")
     _set_font(fr, size=9, color=(0x9C, 0xA3, 0xAF))
+    gp = doc.add_paragraph()
+    gr = gp.add_run("开源地址：")
+    _set_font(gr, size=9, color=(0x9C, 0xA3, 0xAF))
+    _add_hyperlink(gp, GITHUB_URL)
 
     # 机器可读项目数据：写入正文末尾的隐藏段落（Word 文档属性有 255 字符限制）。
     # 正文选型参数表可直接修改，重新导入时表内数值优先覆盖这里的数据。
