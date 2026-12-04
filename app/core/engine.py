@@ -290,6 +290,8 @@ class StepDef:
     calc: Callable
     note: str = ""
     check: Callable | None = None
+    # 校核依据来源说明（界面“查看依据”中展示），缺省时由步骤说明兜底
+    check_source: str = ""
     # 按当前参数动态生成公式树（结构不变、内容随模式切换）
     formula_fn: Callable | None = None
     # 动态标题
@@ -509,6 +511,20 @@ class Engine:
                 self.computed[key] = fn(self.results, self.project.params)
             except Exception:
                 self.computed[key] = None
+
+    def hours_from_cycles(self, cycles) -> float | None:
+        """把直线往返循环寿命按运行速度/行程估算为工作小时数。
+
+        往返一次行程 2S（mm），运行速度 v（mm/s）；小时 = 循环数×2S/(v×3600)。
+        用于判定详情中展示轴承寿命与速度类参数的联动关系，不参与正式计算。
+        """
+        if not isinstance(cycles, (int, float)):
+            return None
+        v = float(self.project.params.get("v", 0) or 0)
+        s = float(self.project.params.get("S", 0) or 0)
+        if v <= 0 or s <= 0:
+            return None
+        return float(cycles) * 2 * s / (v * 3600)
 
     # ------------------------------------------------------------ 界面辅助
     def flow_section_of(self, step_id: str) -> str:
